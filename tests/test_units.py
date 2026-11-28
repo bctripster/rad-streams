@@ -56,6 +56,21 @@ def test_clean_title_generic():
     assert audio.clean_title("  Björk - Jóga ", "KEXP") == "Björk - Jóga"
 
 
+def test_clean_title_ad_metadata():
+    # Audacy (KISW) sends the ad's banner link as the title during ad breaks.
+    for t in ["companion_url=https%3A%2F%2Fd3d86ekqlyggds.cloudfront.net%2Fbanner%2F1%2F1%2F147649"
+              "%2F0%2F9425%2F0%2F0%2Fbanner.html%3Fbid%3D147649%26mid%3D3373455%26sid%3D942",
+              "adw_ad=true&durationMilliseconds=30000",
+              "Ad - https%3A%2F%2Fexample.com%2Fx"]:
+        assert audio.clean_title(t, "KISW Seattle") is None, t
+    # real titles with "=" or "%" still show
+    assert audio.clean_title('title="Shine",artist="Collective Soul"', "X") == "Collective Soul - Shine"
+    assert audio.clean_title("Artist - Song = Love", "X") == "Artist - Song = Love"
+    assert audio.clean_title("Deadmau5 - 100% Pure", "X") == "Deadmau5 - 100% Pure"
+    assert audio.clean_title("E=MC2", "X") == "E=MC2"
+    assert audio.clean_title("Big Audio Dynamite - E=MC2", "X") == "Big Audio Dynamite - E=MC2"
+
+
 def test_split_artist_title():
     assert audio.split_artist_title("Björk - Jóga") == ("Björk", "Jóga")
     assert audio.split_artist_title("Just A Title") == ("", "Just A Title")

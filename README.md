@@ -163,6 +163,7 @@ Files, all under `/data/rad_streams/`:
 - **Port in use:** Sync says so and changes nothing. Change Server Port and Sync again; the channels are re-pointed automatically.
 - **Use the "Proxy" stream profile** (Sync picks it automatically). An ffmpeg-based profile can read a real-time source as "buffering" and try to switch streams.
 - **No track titles:** some stations don't send ICY metadata. Validate says so.
+- **Ad link shown as the title** (e.g. Audacy stations showing `companion_url=https%3A%2F%2F...` during ad breaks): fixed in v0.6.3. Ad-server data and encoded links are hidden like other non-titles, so the screen shows the station's fallback until the next song.
 - **CPU:** a 1080p station uses roughly half of one CPU core while someone is watching, and nothing otherwise. GPU encoding (Video Encoding setting) takes the H.264 encode off the CPU; drawing the frames and blending them up to 25 fps still use the CPU. The CPU Use setting's Low choice cuts the software encoder's share by about a third.
 - **Guide empty, or the Rad Streams EPG missing from the EPG manager:** reload the Dispatcharr page. Since v0.5.1 Sync tells open pages to reload their EPG lists (and since v0.6.0 their channel lists), but an older Dispatcharr may not listen for that.
 - **Channel takes 8+ seconds to start** (most noticeable with VAAPI): fixed in v0.6.2 by the null-packet prelude described under How it works.

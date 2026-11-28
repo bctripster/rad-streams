@@ -116,6 +116,14 @@ def tidy_title(t: str) -> str:
     return re.sub(r"\s+\.$", "", t).strip()
 
 
+# Ad-server data sent as the title, e.g. Audacy's ad breaks:
+# "companion_url=https%3A%2F%2F...banner.html%3Fbid%3D...". Matches a key=value
+# title with no spaces whose key isn't one unpack_title understands (not a song
+# like "E=MC2"), or anything containing a percent-encoded link.
+_AD_META = re.compile(
+    r"^(?!(?:title|artist|song|text)=)[a-z][\w-]{2,}=\S+$|https?%3a%2f%2f", re.I)
+
+
 def clean_title(title: Optional[str], station_name: str) -> Optional[str]:
     """Return a displayable title, or None when it's blank or generic."""
     if not title:
@@ -126,6 +134,8 @@ def clean_title(title: Optional[str], station_name: str) -> Optional[str]:
         return None
     low = t.lower()
     if low == station_name.strip().lower() or low.startswith(("http://", "https://", "www.")):
+        return None
+    if _AD_META.search(t):
         return None
     if len(t) > 160:
         t = t[:159].rstrip() + "…"
