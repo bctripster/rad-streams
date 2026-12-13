@@ -70,6 +70,11 @@ _THEME_OFF_TOPIC = re.compile(
     r"lion|zebra|antelope|monkey|lemur|heron|egret|warbler|finch|weaver|sylph|eagle|owl|bird|birds|"
     r"wattle eye|flower|flowers|mushroom|boletus|fungus|fungi|orchid|rudbeckia|shepherd|seller|"
     r"antenna|committee|observatory|satellites?|spoke|workshop|entrance|presentation|expo|spaceship)\b", re.I)
+# Graphic or upsetting photos, kept off every channel ("Goat Slaughter for Christmas Dinner").
+_GRAPHIC = re.compile(r"\b(slaughter\w*|butcher\w*|abattoir|carcass\w*|corpse\w*|killed|killing|"
+                      r"blood\w*|gory|hunting|execution|executed|massacre|"
+                      r"injur\w*|wound\w*|skinned|disembowel\w*|gutted|gutting|"
+                      r"sacrific\w*|dissect\w*|roadkill)\b", re.I)
 _PLANETARY_ID = re.compile(r"^PIA\d+", re.I)        # NASA planetary photos (Mars, moons)
 # Animal close-ups whose categories don't say so (words rarely found in place names).
 # Fine on a theme channel ("Theme: Wildlife"), so only city searches use it.
@@ -141,6 +146,8 @@ def thumb_width(frame_width: int) -> int:
 def title_ok(title: str, theme: bool = False, animals: bool = False, planetary: bool = False) -> bool:
     """The title checks shared by every photo source."""
     plain_title = re.sub(r"[_\-.]", " ", title)
+    if _GRAPHIC.search(plain_title):
+        return False
     if _BAD_TITLE.search(plain_title) or (not animals and _ANIMAL_TITLE.search(plain_title)):
         return False
     if theme and not animals and _THEME_OFF_TOPIC.search(plain_title):
@@ -176,6 +183,8 @@ def acceptable(page: dict, thumb: int = THUMB_WIDTHS[1], theme: bool = False,
     cats = _content_categories(meta)
     raw_cats = (meta.get("Categories") or {}).get("value", "").replace("_", " ")
     if not theme and (_ORBITAL_TITLE.search(title) or _ORBITAL_CATEGORY.search(raw_cats)):  # "Photos by the ISS"
+        return None
+    if any(_GRAPHIC.search(c) for c in cats):
         return None
     if any(_BAD_CATEGORY.search(c) or (not animals and _CLOSEUP_CATEGORY.search(c)) for c in cats):
         return None
