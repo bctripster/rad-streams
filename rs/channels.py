@@ -70,6 +70,8 @@ class Models:
 
 def guide_about(st: Station) -> str:
     """The guide's subtitle for a station: where it's from, or what it shows."""
+    if st.album_art:
+        return "SiriusXM"
     theme = themes.parse(st.city)
     if theme is not None:
         return f"{theme.label} photos"

@@ -250,7 +250,8 @@ def test_sync_changes_nothing_while_a_cell_is_wrong(quiet_server, tmp_path):
     r = p.run("sync", {}, {"settings": {"station_table": [row(), row(name="B", url="b")]}})
     assert r["status"] == "error" and "Nothing was changed" in r["message"]
     assert r["problems"] == [{"row": 2, "column": "url",
-                              "problem": "stream URL must start with http:// or https:// and have no spaces"}]
+                              "problem": "stream URL must start with http:// or https:// (or sxm: for SiriusXM) "
+                                         "and have no spaces"}]
     assert "Report: " in r["message"] and len(r["message"]) <= 280
     assert sorted(c.name for c in models.Channel.objects.all()) == before == ["B", "KEXP"]
     assert "row 2 (B), Stream URL" in Path(r["report"]).read_text()

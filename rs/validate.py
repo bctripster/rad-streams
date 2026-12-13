@@ -16,7 +16,7 @@ from typing import Callable, Optional
 
 import requests
 
-from . import audio, geo, hls, images, net, themes
+from . import audio, geo, hls, images, net, sxm, themes
 from .config import Station
 
 STREAM_SECONDS = 12      # max time listening for an ICY title
@@ -52,6 +52,8 @@ def check_stream(url: str, station_name: str, seconds: float = STREAM_SECONDS) -
     """Connect, read headers and a few metadata blocks. Never raises."""
     out = {"reachable": False, "content_type": None, "metaint": 0, "title": None,
            "raw_title": None, "resolved_url": url, "error": None}
+    if sxm.is_sxm(url):
+        return _check_sxm(url, station_name, out)
     try:
         resolved, is_hls = audio.resolve_stream(url)
         out["resolved_url"] = resolved
@@ -82,6 +84,31 @@ def check_stream(url: str, station_name: str, seconds: float = STREAM_SECONDS) -
                             break
     except Exception as exc:
         out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+def _check_sxm(url: str, station_name: str, out: dict) -> dict:
+    """SiriusXM: sign in, find the channel, decrypt a segment, get the track."""
+    import threading
+    stop = threading.Event()
+    try:
+        source = sxm.open_source(url)
+        out["content_type"] = f"SiriusXM {source.channel.label()}"
+        out["resolved_url"] = f"SiriusXM {source.channel.title}"
+        for i, (body, title) in enumerate(source.chunks(stop)):
+            if audio._sniff_format(body) is None:
+                raise ValueError("SiriusXM audio did not decrypt to AAC")
+            out["reachable"] = True
+            out["metaint"] = -1
+            if title is not None:
+                out["raw_title"] = title
+                out["title"] = audio.clean_title(title, station_name)
+            if out["title"] or i >= 1:
+                break
+    except Exception as exc:
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        stop.set()
     return out
 
 
@@ -141,6 +168,10 @@ def validate_station(station: Station, cache_dir: Optional[str]) -> StationRepor
                             "try a different word")
         except Exception as exc:
             rep.problem(f"photo search failed ({exc})")
+        return rep
+
+    if station.album_art:
+        rep.notes.append("background: the album art from SiriusXM (no city or theme)")
         return rep
 
     place, lookup_failed = None, False
