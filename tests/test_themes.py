@@ -170,3 +170,12 @@ def test_one_source_or_series_cannot_fill_the_set():
     for title in ("Wildlife Conservation Issue 8c 1971 U.S. stamps.jpg",
                   "Carved tree with reliefs of dinosaur and other animals.jpg"):
         assert images.acceptable(_page(title), theme=True, animals=True) is None
+
+
+def test_graphic_titles_kept_off_every_channel():
+    from rs import images
+    bad = "Goat Slaughter for Christmas Dinner- A Margarita Island Tradition.jpg"
+    assert not images.title_ok(bad)
+    assert not images.title_ok(bad, theme=True, animals=True)
+    assert images.title_ok("Christmas decorations Poland.jpg", theme=True, animals=True)
+    assert images.title_ok("Hunter Valley vineyards at sunset.jpg")
