@@ -30,13 +30,13 @@ except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
 try:  # relative when Dispatcharr imports us as a package, absolute in tests
-    from .rs import encoder, net, reports, validate
+    from .rs import encoder, net, reports, sxm, validate
     from .rs.channels import ChannelSync, Models
     from .rs.config import (CPU_MODES, RESOLUTIONS, TABLE_COLUMNS, VIDEO_ENCODERS, ParseResult,
                             RenderSettings, parse_rows, parse_stations, rows_from_text)
     from .rs.server import DEFAULT_PORT
 except ImportError:
-    from rs import encoder, net, reports, validate
+    from rs import encoder, net, reports, sxm, validate
     from rs.channels import ChannelSync, Models
     from rs.config import (CPU_MODES, RESOLUTIONS, TABLE_COLUMNS, VIDEO_ENCODERS, ParseResult,
                            RenderSettings, parse_rows, parse_stations, rows_from_text)
@@ -59,7 +59,10 @@ _STATIONS_HELP = (
     "Keep ID: when you rename a station, put its old name here so it keeps its channel. "
     "Logo URL: an http(s) image for the channel logo (blank = the Rad Streams logo). "
     "Skip: tick to take a station off without deleting its row. Icecast/Shoutcast, .pls/.m3u and "
-    "HLS (.m3u8) stream URLs all work. Save, then press Sync Stations: Sync checks every cell "
+    "HLS (.m3u8) stream URLs all work. SiriusXM (your own subscription): put sxm: and the channel "
+    "number or name, e.g. sxm:2 or sxm:1st Wave Deep Cuts, and leave City blank for an album-art "
+    "background; set up once with siriusxm-setup.sh (see the README). Save, then press Sync "
+    "Stations: Sync checks every cell "
     "and changes nothing until every row is right."
 )
 
@@ -111,7 +114,7 @@ class _Report:
 
 class Plugin:
     name = "Rad Streams"
-    version = "0.6.4"
+    version = "0.7.0"
     description = ("Internet radio stations as TV channels: photos of each station's city, "
                    "the current track and local weather, with the station playing underneath.")
 
@@ -358,6 +361,14 @@ class Plugin:
         self._write_service_config(parsed.stations, render, port,
                                    desired=bool(parsed.stations) and has_ffmpeg)
 
+        sxm_warnings: list = []
+        if any(sxm.is_sxm(st.stream_url) and not st.logo_url for st in parsed.stations):
+            progress(10, "Fetching SiriusXM channel logos")
+            sxm.set_data_dir(str(self.data_dir))
+            logos = self.data_dir.parent / "logos"
+            if str(logos).startswith("/data/logos"):
+                sxm_warnings = sxm.save_logos(parsed.stations, str(logos))
+
         progress(12, "Updating channels")
 
         def channel_progress(done: int, total: int, name: str) -> None:
@@ -399,7 +410,7 @@ class Plugin:
         report.section("Server", [server])
         self._notify_ui(res)
         msg = f"Channels: {res.summary()}; {server}."
-        extra = list(res.warnings)
+        extra = list(res.warnings) + sxm_warnings
         if render.video_encoder != "software":
             progress(88, f"Testing {encoder.ENCODER_LABELS[render.video_encoder]}")
             # Test the GPU here too (same container), so Sync can say if it isn't used.
@@ -429,6 +440,7 @@ class Plugin:
             progress(5 + 90 * done / max(count, 1),
                      f"Checked {done}/{count}: {rep.station.name} {'OK' if rep.ok else 'has problems'}")
 
+        sxm.set_data_dir(str(self.data_dir))
         results = validate.validate_all(parsed.stations, str(self.data_dir / "cache"),
                                         on_done=station_done)
         text = validate.format_report(results, parsed.errors)

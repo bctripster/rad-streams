@@ -43,8 +43,9 @@ space or nature, without the city and weather.
    (`Lighthouses` also finds `Lighthouse`). Space, Earth, Night Sky and Aurora also pull public-domain photos
    from the NASA Image Library. No photographer fills more than a few spots in a set.
    Tick **Skip** to take a station off the air without deleting its row. Icecast/Shoutcast streams (including old Shoutcast v1 servers), `.pls`/`.m3u` playlist links and
-   HLS (`.m3u8`) streams all work. HLS track titles come from the playlist or the segments' ID3 tags;
-   encrypted and fMP4 HLS streams aren't supported.
+   HLS (`.m3u8`) streams all work, including AES-128 encrypted ones. HLS track titles come from the playlist
+   or the segments' ID3 tags; SAMPLE-AES and fMP4 HLS streams aren't supported. SiriusXM channels work too,
+   with your own subscription: see [SiriusXM](#siriusxm).
 4. Press **Validate** to check every stream, its track titles, the city and available photos.
 5. Press **Sync Stations**. Channels appear in the Rad Streams group, and the stream server starts.
 
@@ -82,6 +83,41 @@ shows the station's name with "Live from Seattle, WA" (or "Nature photos" for a 
 Dispatcharr generates these on the fly, so they never run out. If you pick a different logo or EPG for a
 channel by hand, Sync leaves it alone. Sync owns the Rad Streams EPG source itself, so changes made to it in
 Dispatcharr's Dummy EPG form are put back at the next Sync. Remove All Channels also deletes the Rad Streams EPG source.
+
+### SiriusXM
+
+With a SiriusXM streaming subscription (US or Canada), any SiriusXM channel can be a Rad Streams station:
+live channels and Xtra channels alike. Put `sxm:` and the channel's number or name in the Stream URL
+column, for example `sxm:2`, `sxm:Hits 1` or `sxm:1st Wave Deep Cuts`. The screen shows the current
+artist, song and album cover from SiriusXM, and the station name during ad breaks.
+
+- **City or Theme left blank:** the background is the album art, blown up, blurred and darkened, and it
+  crossfades to the next cover when the song changes. During ads and talk it shows SiriusXM's own artwork
+  for the channel. The panel still moves to a new spot every photo interval, against burn-in.
+- **City or Theme filled in:** photos and weather as for any station, with the album cover in the panel.
+- **Logo URL left blank:** Sync saves SiriusXM's channel logo to `/data/logos/` and uses it.
+
+Titles and art change when the song changes in what you hear, not when SiriusXM's live feed moves on
+(Rad Streams plays about 30 seconds behind it).
+
+Setup, once, from the Docker host:
+
+```
+docker exec -it dispatcharr sh /data/plugins/rad_streams/siriusxm-setup.sh
+```
+
+It installs the [aiosxm](https://github.com/MizterB/aiosxm) library into `/data/rad_streams/vendor` (Dispatcharr's
+own packages are left alone) and asks for your SiriusXM email and password. They are saved in
+`/data/rad_streams/siriusxm.env`, readable only by the `dispatch` user, never in the plugin settings
+(Dispatcharr has no password field, so they would show in plain text there). Run it with `--login-only` to
+change the login. Then press **Validate**: it signs in, finds each channel and plays a few seconds of it.
+
+- **Live channels** play like any HLS station, about 30 seconds behind the SiriusXM app.
+- **Xtra channels** are a queue of songs rather than one stream. Rad Streams plays them back to back without
+  skipping, so the queue never runs into SiriusXM's skip limits.
+- Each SiriusXM channel being watched is one stream on your account. SiriusXM may limit how many play at once.
+- This uses SiriusXM's web player API without SiriusXM's endorsement, for personal use with your own
+  subscription. A change on SiriusXM's side can break it until aiosxm is updated.
 
 ## Settings
 
@@ -201,7 +237,9 @@ Dispatcharr's channel models.
 - `rs/server.py`: on-demand HTTP server
 - `rs/station.py`: one station's renderer, paced in real time
 - `rs/audio.py`: stream connection, ICY parsing, decoding, jitter buffer
-- `rs/hls.py`: live HLS client (playlists, segments, EXTINF/ID3 titles)
+- `rs/hls.py`: live HLS client (playlists, segments, AES-128, EXTINF/ID3 titles)
+- `rs/sxm.py`: SiriusXM stations through aiosxm (live and Xtra channels); `siriusxm-setup.sh` installs it
+- `rs/art.py`: album and channel art: download cache, blurred background, panel cover
 - `rs/images.py`: Wikimedia Commons search and cache
 - `rs/nasa.py`: NASA Image Library search, for the space themes
 - `rs/geo.py`, `rs/weather.py`: Open-Meteo
@@ -221,5 +259,6 @@ Inter font: SIL Open Font License 1.1 (`assets/fonts/Inter-LICENSE.txt`).
 Photos: Wikimedia Commons contributors. Only CC0, public domain, CC BY and CC BY-SA images are used, each credited on screen.
 Space photos: [NASA Image and Video Library](https://images.nasa.gov/) (public domain; NASA's own images only, credited on screen).
 Weather and geocoding: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).
+SiriusXM: [aiosxm](https://github.com/MizterB/aiosxm) (MIT), installed separately by `siriusxm-setup.sh`.
 Channel creation and process management follow the approach of
 [Pirate Weather Station](https://github.com/dexdeadly/pirate-weatharr-station).

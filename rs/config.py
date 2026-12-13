@@ -52,6 +52,11 @@ class Station:
     logo_url: Optional[str] = None   # the optional "logo=" column
 
     @property
+    def album_art(self) -> bool:
+        """A SiriusXM station with no city or theme: the background follows the album art."""
+        return self.stream_url.strip().lower().startswith("sxm:") and not self.city.strip()
+
+    @property
     def id_source(self) -> str:
         """The text the station's id comes from: ``id=`` when given, else the name."""
         return (self.key or self.name).strip()
@@ -112,10 +117,15 @@ def check_station(name: str, url: str, city: str, number_raw: str = "",
         return None, ("name", f"station name is longer than {MAX_NAME_LENGTH} characters")
     if _has_control_chars(name):
         return None, ("name", "station name contains a control character")
-    if (not re.match(r"^https?://\S+$", url, re.I) or len(url) > MAX_URL_LENGTH
+    if url.lower().startswith("sxm:"):
+        # SiriusXM: "sxm:" and a channel number or name, e.g. sxm:2 or sxm:Hits 1.
+        if not url[4:].strip() or len(url) > MAX_URL_LENGTH or _has_control_chars(url):
+            return None, ("url", "SiriusXM stations are sxm: and a channel number or name, e.g. sxm:2")
+    elif (not re.match(r"^https?://\S+$", url, re.I) or len(url) > MAX_URL_LENGTH
             or _has_control_chars(url)):
-        return None, ("url", "stream URL must start with http:// or https:// and have no spaces")
-    if not city:
+        return None, ("url", "stream URL must start with http:// or https:// (or sxm: for SiriusXM) "
+                             "and have no spaces")
+    if not city and not url.lower().startswith("sxm:"):   # SiriusXM: blank = album art background
         return None, ("city", "missing city")
     if len(city) > MAX_CITY_LENGTH:
         return None, ("city", f"city is longer than {MAX_CITY_LENGTH} characters")

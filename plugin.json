@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Rad Streams",
-  "version": "0.6.4",
+  "version": "0.7.0",
   "description": "Internet radio stations as TV channels: photos of each station's city, the current track and local weather, with the station playing underneath.",
   "author": "Bob",
   "capabilities": [
@@ -23,7 +23,7 @@
       "id": "stations_help",
       "label": "Stations",
       "type": "info",
-      "description": "One row per station. Name, Stream URL and City or Theme are required. City: use 'City, ST' or 'City, Country' when a name is ambiguous, e.g. Seattle, WA. Theme: put Theme: and a subject in the City column for photos of that subject instead (no weather), e.g. Theme: Space. Built in: Space, Earth, Nature, Ocean, Mountains, Forest, Waterfalls, Desert, Aurora, Sunsets, Beaches, Lakes, Wildlife, Night Sky; any other word is searched on Wikimedia Commons. Channel # is optional (blank picks one from 1000 up). Keep ID: when you rename a station, put its old name here so it keeps its channel. Logo URL: an http(s) image for the channel logo (blank = the Rad Streams logo). Skip: tick to take a station off without deleting its row. Icecast/Shoutcast, .pls/.m3u and HLS (.m3u8) stream URLs all work. Save, then press Sync Stations: Sync checks every cell and changes nothing until every row is right."
+      "description": "One row per station. Name, Stream URL and City or Theme are required. City: use 'City, ST' or 'City, Country' when a name is ambiguous, e.g. Seattle, WA. Theme: put Theme: and a subject in the City column for photos of that subject instead (no weather), e.g. Theme: Space. Built in: Space, Earth, Nature, Ocean, Mountains, Forest, Waterfalls, Desert, Aurora, Sunsets, Beaches, Lakes, Wildlife, Night Sky; any other word is searched on Wikimedia Commons. Channel # is optional (blank picks one from 1000 up). Keep ID: when you rename a station, put its old name here so it keeps its channel. Logo URL: an http(s) image for the channel logo (blank = the Rad Streams logo). Skip: tick to take a station off without deleting its row. Icecast/Shoutcast, .pls/.m3u and HLS (.m3u8) stream URLs all work. SiriusXM (your own subscription): put sxm: and the channel number or name, e.g. sxm:2 or sxm:1st Wave Deep Cuts, and leave City blank for an album-art background; set up once with siriusxm-setup.sh (see the README). Save, then press Sync Stations: Sync checks every cell and changes nothing until every row is right."
     },
     {
       "id": "station_table",

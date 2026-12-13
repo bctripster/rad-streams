@@ -20,7 +20,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from . import hls, net
+from . import hls, net, sxm
 
 SAMPLE_RATE = 48000
 CHANNELS = 2
@@ -256,6 +256,9 @@ class RadioSource:
         self.connected = False
         self.has_icy = False
         self.is_hls = False
+        self.art_url: Optional[str] = None       # SiriusXM: the current song's album art
+        self.sxm_channel = None                  # SiriusXM: the sxm.ChannelInfo once tuned
+        self._sxm_source = None
         self.last_error: Optional[str] = None
         self.last_audio = 0.0
         self._stop = threading.Event()
@@ -282,6 +285,18 @@ class RadioSource:
         return self.connected and (time.time() - self.last_audio < 5 or self.pcm.seconds > 0.5)
 
     # ---- internals -----------------------------------------------------
+    def poll_now_playing(self) -> None:
+        """SiriusXM: switch title and art when the song changes in the audio being heard.
+
+        Segments arrive ~10 s apart, so the station calls this every second too.
+        """
+        source = self._sxm_source
+        if source is None or not self.connected:
+            return
+        title, self.art_url = source.now()
+        if title is not None or self.title is not None:
+            self._set_title(title)
+
     def _set_title(self, raw: Optional[str]) -> None:
         self.raw_title = raw
         cleaned = clean_title(raw, self.station_name)
@@ -313,6 +328,8 @@ class RadioSource:
             backoff = min(backoff * 2, 30.0)
 
     def _session_once(self) -> None:
+        if sxm.is_sxm(self.url):
+            return self._sxm_session()
         url, is_hls = resolve_stream(self.url)
         if is_hls:
             return self._hls_session(url)
@@ -359,14 +376,29 @@ class RadioSource:
                     self._feed(chunk)
 
     def _hls_session(self, url: str) -> None:
+        self._segmented(hls.segments(url, self._stop), "HLS")
+
+    def _sxm_session(self) -> None:
+        source = sxm.open_source(self.url)
+        self.sxm_channel = source.channel
+        self._sxm_source = source
+
+        def relay():
+            for body, title in source.chunks(self._stop):
+                self.art_url = source.art_url
+                yield body, title
+        self._segmented(relay(), f"SiriusXM {source.channel.label()}")
+
+    def _segmented(self, chunks, kind: str) -> None:
+        """Feed whole segments (HLS, SiriusXM) to the decoder."""
         self.is_hls = True
         self.has_icy = False
         self.pcm.configure(prime_seconds=2.0, max_seconds=90.0)
-        for body, title in hls.segments(url, self._stop):
+        for body, title in chunks:
             if self._decoder is None:
                 self._start_decoder(_sniff_format(body))
                 if not self.connected:
-                    log.info("%s: connected (HLS)", self.station_name)
+                    log.info("%s: connected (%s)", self.station_name, kind)
                 self.connected = True
                 self.last_error = None
             self._feed(body)

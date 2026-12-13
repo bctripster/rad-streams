@@ -4,7 +4,7 @@ from __future__ import annotations
 import colorsys
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -38,10 +38,12 @@ class PanelInfo:
     status: Optional[str] = None     # e.g. "Reconnecting to stream…"
     weather_place: Optional[str] = None  # where the weather is, e.g. "Vancouver"
     themed: bool = False             # a theme channel: the panel shows no city/theme or "Live from"
+    cover_key: Optional[str] = None  # what ``cover`` shows (its URL), for the panel cache
+    cover: Optional[Image.Image] = field(default=None, repr=False, compare=False)   # album art, RGBA
 
     def key(self) -> tuple:
         return (self.station, self.city, self.title, self.weather, self.status, self.weather_place,
-                self.themed)
+                self.themed, self.cover_key if self.cover is not None else None)
 
 
 class Fonts:
@@ -125,6 +127,9 @@ def build_panel(info: PanelInfo, fonts: Fonts, frame_w: int, accent) -> Image.Im
     s = fonts.scale
     pad = int(30 * s)
     inner = int(frame_w * 0.36)
+    cover = info.cover
+    cover_px = int(200 * s) if cover is not None else 0
+    x0 = pad + (cover_px + int(26 * s) if cover is not None else 0)   # where the text starts
     probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
 
     rows: list[tuple] = []   # (kind, text, font, colour, gap_after)
@@ -163,33 +168,38 @@ def build_panel(info: PanelInfo, fonts: Fonts, frame_w: int, accent) -> Image.Im
     height = pad * 2
     for kind, _, font, _, gap in rows:
         height += (int(18 * s) if kind == "rule" else row_h(font)) + gap
-    width = inner + pad * 2
+    width = x0 + inner + pad
+    text_h = height
+    height = max(height, cover_px + pad * 2)
 
     panel = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     d = ImageDraw.Draw(panel)
     d.rounded_rectangle((0, 0, width - 1, height - 1), radius=int(18 * s), fill=PANEL_FILL)
-    y = pad
+    if cover is not None:
+        art = cover if cover.size == (cover_px, cover_px) else cover.resize((cover_px, cover_px), Image.LANCZOS)
+        panel.alpha_composite(art, (pad, (height - cover_px) // 2))
+    y = pad + (height - text_h) // 2
     for kind, text, font, colour, gap in rows:
         if kind == "label":
             station, city = text
-            d.text((pad, y), _ellipsize(d, station, font, inner // 2), font=font, fill=colour)
+            d.text((x0, y), _ellipsize(d, station, font, inner // 2), font=font, fill=colour)
             used = d.textlength(_ellipsize(d, station, font, inner // 2), font=font)
             if city:
                 rest = _ellipsize(d, f"  ·  {city}", font, int(inner - used))
-                d.text((pad + used, y), rest, font=font, fill=TEXT_DIM)
+                d.text((x0 + used, y), rest, font=font, fill=TEXT_DIM)
             y += row_h(font) + gap
         elif kind == "rule":
             mid = y + int(9 * s)
-            d.line((pad, mid, pad + inner, mid), fill=(255, 255, 255, 60), width=max(1, int(2 * s)))
+            d.line((x0, mid, x0 + inner, mid), fill=(255, 255, 255, 60), width=max(1, int(2 * s)))
             y += int(18 * s) + gap
         elif kind == "caption":
-            d.text((pad, y), _ellipsize(d, text, font, inner), font=font, fill=(*colour[:3], 170))
+            d.text((x0, y), _ellipsize(d, text, font, inner), font=font, fill=(*colour[:3], 170))
             y += row_h(font) + gap
         elif kind == "info":
-            d.text((pad, y), _ellipsize(d, text, font, inner), font=font, fill=colour)
+            d.text((x0, y), _ellipsize(d, text, font, inner), font=font, fill=colour)
             y += row_h(font) + gap
         else:
-            d.text((pad, y), text, font=font, fill=colour)
+            d.text((x0, y), text, font=font, fill=colour)
             y += row_h(font) + gap
     return panel
 

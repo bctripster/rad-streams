@@ -20,7 +20,7 @@ import threading
 import time
 from typing import Optional
 
-from . import cleanup, encoder, net
+from . import cleanup, encoder, net, sxm
 from .config import RenderSettings, Station
 from .server import DEFAULT_PORT, RadioServer
 from .render import splash_size
@@ -43,6 +43,7 @@ def load_config(path: str) -> tuple[list[Station], RenderSettings, dict]:
                 for s in data.get("stations", [])]
     known = set(RenderSettings.__dataclass_fields__)
     settings = RenderSettings(**{k: v for k, v in (data.get("render") or {}).items() if k in known})
+    sxm.set_data_dir(settings.data_dir)   # SiriusXM login and library live there
     server = {"host": data.get("host", "127.0.0.1"), "port": int(data.get("port", DEFAULT_PORT)),
               "linger_seconds": float(data.get("linger_seconds", 10.0))}
     return stations, settings, server

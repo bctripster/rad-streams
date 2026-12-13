@@ -17,7 +17,7 @@ import shutil
 import time
 from typing import Iterable
 
-from . import images, net
+from . import art, images, net
 
 log = logging.getLogger("rad_streams.cleanup")
 
@@ -89,4 +89,4 @@ def sweep(cache_dir: str, keep_splash: Iterable[str] = (), max_age_days: float =
                         pass
         finally:
             lock.release()
-    return removed
+    return removed + art.sweep(cache_dir, max_age_days, now)

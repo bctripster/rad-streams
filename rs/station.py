@@ -7,7 +7,7 @@ import threading
 import time
 from typing import IO, Callable, Optional, Union
 
-from . import encoder as encoder_mod, geo, themes, weather as weather_mod
+from . import art, encoder as encoder_mod, geo, sxm, themes, weather as weather_mod
 from .audio import BYTES_PER_SECOND, RadioSource
 from .config import RenderSettings, Station
 from .encoder import Encoder
@@ -42,6 +42,13 @@ class StationRunner:
         self.weather_fetch = weather_fetch
         self.place: Optional[geo.Place] = None
         self.theme = themes.parse(station.city)   # "Theme: Space": no city, no weather
+        # SiriusXM: album art in the panel; with no city or theme, behind everything too.
+        self.is_sxm = sxm.is_sxm(station.stream_url)
+        self.album_art = station.album_art
+        self._cover_pair: tuple = (None, None)     # (url, RGBA image), set together
+        self._cover_url: Optional[str] = None      # last cover asked for
+        self._art_bg = None                        # the album-art background on screen next
+        self._bg_url: Optional[str] = None         # last background asked for
         self.weather: Optional[weather_mod.Weather] = None
         self.weather_error: Optional[str] = None
         self.library: Optional[ImageLibrary] = None
@@ -167,9 +174,10 @@ class StationRunner:
 
     # ---- data ----------------------------------------------------------
     def _data_loop(self) -> None:
-        if not self.theme:
+        if not self.theme and not self.album_art:
             self._geocode()
-        self._open_library()
+        if not self.album_art:
+            self._open_library()
         next_geocode = time.monotonic() + GEOCODE_RETRY_SECONDS
         next_weather = 0.0
         next_photo_check = 0.0
@@ -181,7 +189,9 @@ class StationRunner:
                 # A channel left on for weeks must not fill the disk with ffmpeg warnings.
                 next_log_check = now + LOG_CHECK_SECONDS
                 encoder_mod.rotate_log(self.encoder.log_path, in_use=True)
-            if self.place is None and not self.theme and now >= next_geocode:
+            if self.is_sxm:
+                self._update_art()
+            if self.place is None and not self.theme and not self.album_art and now >= next_geocode:
                 # A failed lookup (network blip at start) shouldn't disable weather for the whole run.
                 next_geocode = now + GEOCODE_RETRY_SECONDS
                 if self._geocode(quiet=True):
@@ -196,7 +206,7 @@ class StationRunner:
                     self.weather_error = str(exc)
                     log.warning("%s: weather fetch failed: %s", self.station.name, exc)
                     next_weather = now + 120
-            if now >= next_photo_check:
+            if self.library is not None and now >= next_photo_check:
                 next_photo_check = now + 10
                 try:
                     if now >= next_touch:
@@ -217,8 +227,49 @@ class StationRunner:
                     next_photo_check = now + 60
             self._stop.wait(1.0)
 
+    # ---- SiriusXM art ------------------------------------------------------
+    def _update_art(self) -> None:
+        """Follow the song: album art (or the channel's own art) for the panel and background."""
+        ch = self.radio.sxm_channel
+        if ch is None:
+            return
+        self.radio.poll_now_playing()
+        song = self.radio.art_url
+        want = song or ch.logo_url
+        if want != self._cover_url:
+            self._cover_url = want
+            img = None
+            path = art.fetch(want, self.s.cache_dir) if want else None
+            if path:
+                try:
+                    img = art.cover(path, max(32, int(200 * self.s.height / 1080)))
+                except Exception as exc:
+                    log.warning("%s: cover art unusable: %s", self.station.name, exc)
+            self._cover_pair = (want if img is not None else None, img)
+        if not self.album_art:
+            return
+        if song:
+            want, make = song, art.backdrop
+        elif ch.background_url:
+            want, make = ch.background_url, art.channel_backdrop
+        else:
+            want, make = ch.logo_url, art.backdrop
+        if want and want != self._bg_url:
+            self._bg_url = want
+            path = art.fetch(want, self.s.cache_dir)
+            if path:
+                try:
+                    self._art_bg = make(path, self.comp.size)
+                    # Change now (but never cut the start-up splash short).
+                    self._next_switch = max(time.monotonic(), self.started_at + SPLASH_SECONDS)
+                except Exception as exc:
+                    log.warning("%s: background art unusable: %s", self.station.name, exc)
+
     def panel_info(self) -> PanelInfo:
-        city = self.theme.label if self.theme else self.place.label if self.place else self.station.city
+        if self.album_art:
+            city = "SiriusXM"
+        else:
+            city = self.theme.label if self.theme else self.place.label if self.place else self.station.city
         w = self.weather
         weather_line = None
         if w and time.time() - w.fetched_at < WEATHER_STALE_SECONDS:
@@ -227,10 +278,12 @@ class StationRunner:
         elapsed = time.monotonic() - self.started_at
         if not self.radio.is_live and elapsed > 4:
             status = "Reconnecting to stream…" if self.radio.last_error else "Tuning in…"
+        cover_key, cover = self._cover_pair
         return PanelInfo(station=self.station.name, city=city, title=self.radio.title,
                          weather=weather_line, status=status,
                          weather_place=self.place.name if self.place else None,
-                         themed=self.theme is not None)
+                         themed=self.theme is not None or self.album_art,
+                         cover_key=cover_key, cover=cover)
 
     # ---- photos ----------------------------------------------------------
     def _photos_ready(self) -> None:
@@ -239,6 +292,16 @@ class StationRunner:
 
     def _advance_photo(self, now: float) -> None:
         span = float(self.s.image_seconds)
+        if self.album_art:
+            # The background follows the song; each change (and every image_seconds
+            # anyway) still moves the panel, against burn-in.
+            intro = now < self.started_at + SPLASH_SECONDS
+            self.comp.show(None if intro else self._art_bg, None, now, span)
+            if intro and self._art_bg is not None:
+                self._next_switch = self.started_at + SPLASH_SECONDS
+            else:
+                self._next_switch = now + span
+            return
         photo_img, credit = None, None
         intro = now < self.started_at + SPLASH_SECONDS
         photos = [] if intro else list(self._photos)

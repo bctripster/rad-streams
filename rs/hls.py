@@ -6,8 +6,13 @@ the playlist (``#EXTINF:...,title="...",artist="..."`` as Triton/StreamTheWorld
 and others send) or in the segment's ID3 tag (packed AAC). The caller feeds
 the bytes to the same ffmpeg decoder used for Icecast streams.
 
-Not supported: encrypted (#EXT-X-KEY), fMP4 (#EXT-X-MAP) and byte-range
-(#EXT-X-BYTERANGE) streams.
+AES-128 encrypted segments (#EXT-X-KEY:METHOD=AES-128) are decrypted when
+the ``cryptography`` package is available (Dispatcharr ships it). Not
+supported: SAMPLE-AES, fMP4 (#EXT-X-MAP) and byte-range (#EXT-X-BYTERANGE)
+streams.
+
+Playlists, keys and segments are fetched over plain HTTP unless the caller
+passes a ``Fetcher``: SiriusXM (rs/sxm.py) uses that to sign its requests.
 """
 from __future__ import annotations
 
@@ -46,6 +51,8 @@ class Segment:
     url: str
     duration: float
     title: Optional[str] = None
+    key_uri: Optional[str] = None    # AES-128 key for this segment, None when clear
+    iv: Optional[bytes] = None       # explicit IV; None means "the sequence number"
 
 
 @dataclass
@@ -56,6 +63,7 @@ class Playlist:
     target: float = 6.0
     ended: bool = False
     encrypted: bool = False
+    unsupported_key: Optional[str] = None   # an encryption method we can't decrypt
     fmp4: bool = False
     byterange: bool = False
 
@@ -74,6 +82,23 @@ def _is_audio_only(stream_inf: str) -> bool:
 
 
 _ATTR = re.compile(r'([A-Za-z_-]+)\s*=\s*"((?:[^"\\]|\\.)*)"')
+_KEY_ATTR = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
+
+
+def _key_attrs(line: str) -> dict:
+    """``#EXT-X-KEY:METHOD=AES-128,URI="k",IV=0x..`` -> {"METHOD": ..., "URI": ..., "IV": ...}."""
+    body = line.split(":", 1)[1] if ":" in line else ""
+    return {k.upper(): v.strip().strip('"') for k, v in _KEY_ATTR.findall(body)}
+
+
+def _parse_iv(text: str) -> Optional[bytes]:
+    text = (text or "").strip()
+    if not text.lower().startswith("0x"):
+        return None
+    try:
+        return bytes.fromhex(text[2:].rjust(32, "0"))[-16:]
+    except ValueError:
+        return None
 
 
 def extinf_title(info: str) -> Optional[str]:
@@ -98,6 +123,8 @@ def parse_playlist(text: str, base: str) -> Playlist:
     if not text.lstrip().startswith("#EXTM3U"):
         raise ValueError("not an HLS playlist")
     seq = 0
+    key_uri: Optional[str] = None
+    key_iv: Optional[bytes] = None
     pending_dur, pending_title, pending_bw = None, None, None
     pending_audio = False
     for raw in text.splitlines():
@@ -114,8 +141,17 @@ def parse_playlist(text: str, base: str) -> Playlist:
             pl.target = float(line.split(":", 1)[1])
         elif line.startswith("#EXT-X-ENDLIST"):
             pl.ended = True
-        elif line.startswith("#EXT-X-KEY") and "METHOD=NONE" not in line:
-            pl.encrypted = True
+        elif line.startswith("#EXT-X-KEY"):
+            attrs = _key_attrs(line)
+            method = attrs.get("METHOD", "").upper()
+            if method in ("", "NONE"):
+                key_uri, key_iv = None, None
+            else:
+                pl.encrypted = True
+                if method != "AES-128" or not attrs.get("URI"):
+                    pl.unsupported_key = method or "unknown"
+                key_uri = urljoin(base, attrs.get("URI", ""))
+                key_iv = _parse_iv(attrs.get("IV", ""))
         elif line.startswith("#EXT-X-MAP"):
             pl.fmp4 = True
         elif line.startswith("#EXT-X-BYTERANGE"):
@@ -135,7 +171,8 @@ def parse_playlist(text: str, base: str) -> Playlist:
                     pl.audio_variants.append((pending_bw, url))
                 pending_bw = None
             else:
-                pl.segments.append(Segment(seq, url, pending_dur or pl.target, pending_title))
+                pl.segments.append(Segment(seq, url, pending_dur or pl.target, pending_title,
+                                           key_uri, key_iv))
                 seq += 1
                 pending_dur, pending_title = None, None
     return pl
@@ -195,20 +232,76 @@ class HlsError(Exception):
     pass
 
 
+def decrypt_aes128(data: bytes, key: bytes, iv: bytes) -> bytes:
+    """AES-128-CBC with PKCS#7 padding, as HLS uses for whole segments."""
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    except ImportError as exc:  # pragma: no cover - Dispatcharr ships cryptography
+        raise HlsError("encrypted HLS needs the 'cryptography' package") from exc
+    if len(key) != 16:
+        raise HlsError(f"AES-128 key is {len(key)} bytes, expected 16")
+    if not data or len(data) % 16:
+        raise HlsError("encrypted segment is not a whole number of AES blocks")
+    dec = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+    out = dec.update(data) + dec.finalize()
+    pad = out[-1]
+    if 1 <= pad <= 16 and out.endswith(bytes([pad]) * pad):
+        out = out[:-pad]
+    return out
+
+
+def _can_decrypt() -> bool:
+    try:
+        import cryptography.hazmat.primitives.ciphers  # noqa: F401
+        return True
+    except ImportError:  # pragma: no cover
+        return False
+
+
 def _get_text(url: str) -> tuple[str, str]:
     # Capped: a URL ending .m3u8 that is really a live stream would never end.
     r = net.fetch_limited(url, net.MAX_HLS_PLAYLIST_BYTES, timeout=(8, 10), deadline=20.0)
     return r.text, r.url
 
 
-def open_media_playlist(url: str) -> tuple[str, Playlist]:
+class Fetcher:
+    """Where playlists, keys and segments come from. The default is plain HTTP."""
+
+    def playlist(self, url: str) -> tuple[str, str]:
+        """(playlist text, final URL after redirects)."""
+        return _get_text(url)
+
+    def segment(self, url: str, stop: threading.Event) -> Optional[bytes]:
+        """Segment bytes, or None when it can't be had (it is skipped)."""
+        return _get_segment(url, stop)
+
+    def key(self, uri: str) -> bytes:
+        r = net.fetch_limited(uri, 4096, timeout=(8, 10), deadline=20.0)
+        return r.content
+
+
+class Pacer:
+    """Real-time pacing for a VOD (ENDLIST) playlist.
+
+    Shared across back-to-back playlists (SiriusXM Xtra tracks) so the next
+    track starts where the last one left off instead of racing ahead again.
+    """
+
+    def __init__(self) -> None:
+        self.clock = time.monotonic()
+
+
+def open_media_playlist(url: str, fetcher: Optional[Fetcher] = None) -> tuple[str, Playlist]:
     """Resolve redirects and a master playlist to (media playlist URL, parsed)."""
+    fetcher = fetcher or Fetcher()
     for _ in range(3):
-        text, final = _get_text(url)
+        text, final = fetcher.playlist(url)
         pl = parse_playlist(text, final)
         if not pl.variants:
-            if pl.encrypted:
-                raise HlsError("encrypted HLS streams are not supported")
+            if pl.unsupported_key:
+                raise HlsError(f"{pl.unsupported_key} encrypted HLS streams are not supported")
+            if pl.encrypted and not _can_decrypt():  # pragma: no cover
+                raise HlsError("encrypted HLS needs the 'cryptography' package")
             if pl.fmp4:
                 raise HlsError("fMP4 HLS streams are not supported")
             if pl.byterange:
@@ -223,13 +316,20 @@ def open_media_playlist(url: str) -> tuple[str, Playlist]:
     raise HlsError("too many nested HLS playlists")
 
 
-def segments(url: str, stop: threading.Event) -> Iterator[tuple[bytes, Optional[str]]]:
-    """Yield (segment bytes without ID3, title or None) until ``stop`` is set."""
-    media_url, pl = open_media_playlist(url)
+def segments(url: str, stop: threading.Event, fetcher: Optional[Fetcher] = None,
+             pacer: Optional[Pacer] = None,
+             skip_seconds: float = 0.0) -> Iterator[tuple[bytes, Optional[str]]]:
+    """Yield (segment bytes without ID3, title or None) until ``stop`` is set.
+
+    ``skip_seconds`` drops that much from the start of a VOD playlist (a
+    SiriusXM Xtra track tuned mid-song).
+    """
+    fetcher = fetcher or Fetcher()
+    pacer = pacer or Pacer()
+    media_url, pl = open_media_playlist(url, fetcher)
+    keys: dict[str, bytes] = {}
     last_seq = None
     stale_polls = 0
-    sent = 0
-    clock = time.monotonic()      # for pacing a VOD (ENDLIST) playlist in real time
     while not stop.is_set():
         if pl.segments:
             newest = pl.segments[-1].seq
@@ -238,23 +338,32 @@ def segments(url: str, stop: threading.Event) -> Iterator[tuple[bytes, Optional[
                 if last_seq is not None:
                     log.info("HLS media sequence restarted (%s -> %s)", last_seq, newest)
                 start = 0 if pl.ended else max(0, len(pl.segments) - LIVE_EDGE_SEGMENTS)
+                if pl.ended and skip_seconds > 0:
+                    skipped = 0.0
+                    while start < len(pl.segments) - 1 and skipped + pl.segments[start].duration <= skip_seconds:
+                        skipped += pl.segments[start].duration
+                        start += 1
                 last_seq = pl.segments[start].seq - 1
         new = [s for s in pl.segments if last_seq is not None and s.seq > last_seq]
         for seg in new:
             if stop.is_set():
                 return
-            if pl.ended and sent >= LIVE_EDGE_SEGMENTS:
+            if pl.ended:
                 # Not live: fetch no faster than it plays, keeping a few segments ahead.
-                ahead = clock - time.monotonic()
+                ahead = pacer.clock - time.monotonic()
                 if ahead > LIVE_EDGE_SEGMENTS * pl.target and stop.wait(ahead - LIVE_EDGE_SEGMENTS * pl.target):
                     return
-            body = _get_segment(seg.url, stop)
+            body = fetcher.segment(seg.url, stop)
             last_seq = seg.seq
             if body is None:       # gone or failing: skip it rather than restart the session
                 continue
+            if seg.key_uri:
+                if seg.key_uri not in keys:
+                    keys[seg.key_uri] = fetcher.key(seg.key_uri)
+                iv = seg.iv or seg.seq.to_bytes(16, "big")
+                body = decrypt_aes128(body, keys[seg.key_uri], iv)
             frames, body = split_id3(body)
-            clock = max(clock, time.monotonic()) + (seg.duration or pl.target)
-            sent += 1
+            pacer.clock = max(pacer.clock, time.monotonic()) + (seg.duration or pl.target)
             yield body, (id3_title(frames) or seg.title)
         if pl.ended and not new:
             raise EOFError("HLS playlist ended")
@@ -264,7 +373,7 @@ def segments(url: str, stop: threading.Event) -> Iterator[tuple[bytes, Optional[
         # Poll about every half target duration, as the HLS spec suggests.
         if stop.wait(max(1.0, pl.target / 2)):
             return
-        text, final = _get_text(media_url)
+        text, final = fetcher.playlist(media_url)
         pl = parse_playlist(text, final)
 
 
