@@ -461,6 +461,19 @@ class TrackFetcher(hls.Fetcher):
         return None
 
 
+def _forget_stream(client, channel: ChannelInfo) -> None:
+    """Drop aiosxm's cached tune for an Xtra channel, so the next get_stream re-tunes.
+
+    aiosxm keeps one stream per channel for the client's whole life and only
+    re-tunes when a *live* master URL is about to expire. Xtra track URLs are
+    signed for about an hour and never checked, so a viewer coming back later got
+    the old queue and every track failed with "403 expired token".
+    """
+    streams = getattr(client, "_streams", None)
+    if isinstance(streams, dict):
+        streams.pop((channel.type, channel.id), None)
+
+
 class TrackQueue:
     """Hands out an Xtra channel's tracks one at a time, refilling and never repeating."""
 
@@ -480,6 +493,8 @@ class TrackQueue:
             ch, first = self.channel, not self._started
 
             async def fill(client):
+                if first:
+                    _forget_stream(client, ch)   # a fresh tune: signed URLs that work now
                 stream = await client.get_stream(ch.type, ch.id)
                 return list(stream.tracks) if first else await stream.next_tracks()
             self._started = True
@@ -487,6 +502,11 @@ class TrackQueue:
             seen = set(self._recent) | {t.id for t in self._pending}
             self._pending.extend(t for t in batch if t.url and t.id not in seen)
         raise hls.HlsError(f"{self.channel.title}: SiriusXM sent no new tracks")
+
+    def restart(self) -> None:
+        """Throw away the queued tracks and tune again (their URLs may have expired)."""
+        self._pending.clear()
+        self._started = False
 
 
 # ---- the source RadioSource reads ------------------------------------------------
@@ -546,5 +566,7 @@ class SxmSource:
             except Exception as exc:
                 log.warning("%s: Xtra track %r failed: %s", self.channel.title, title, exc)
             failures = 0 if played else failures + 1
+            if not played:
+                queue.restart()
             if failures >= MAX_TRACK_FAILURES:
                 raise hls.HlsError(f"{failures} SiriusXM Xtra tracks in a row would not play")

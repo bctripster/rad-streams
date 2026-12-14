@@ -130,6 +130,7 @@ class FakeStream:
     batches: list
     sent: list = field(default_factory=list)
     live_text: str = ""
+    expired: bool = False
 
     @property
     def tracks(self):
@@ -140,6 +141,8 @@ class FakeStream:
         return self.batches[0]
 
     async def get_track_playlist(self, track, key_url, bitrate):
+        if self.expired:
+            raise RuntimeError("HTTP 403: expired token")
         return track_playlist()
 
     async def get_track_key(self, track):
@@ -157,13 +160,22 @@ class FakeStream:
 
 
 class FakeClient:
-    def __init__(self, channels, stream, now=None):
+    def __init__(self, channels, stream, now=None, tunes=None):
         self.channels, self.stream, self.now = channels, stream, now
+        self.tunes = tunes        # if set: the stream each fresh tune returns, in order
+        self._streams = {}        # aiosxm's per-channel cache
+
+    async def _tuned(self, key):
+        if key not in self._streams:
+            self._streams[key] = self.tunes.pop(0)
+        return self._streams[key]
 
     async def get_channels(self):
         return self.channels
 
     async def get_stream(self, entity_type, entity_id):
+        if self.tunes is not None:
+            return await self._tuned((entity_type, entity_id))
         return self.stream
 
     async def get_now_playing(self, channel_id):
@@ -268,6 +280,30 @@ def test_xtra_gives_up_when_no_new_tracks():
     with pytest.raises(hls.HlsError, match="no new tracks"):
         for _ in src.chunks(threading.Event()):
             pass
+
+
+def _first_track_played(src, stream):
+    for _ in src.chunks(threading.Event()):
+        return stream.sent[0][0]
+
+
+def test_xtra_retunes_instead_of_reusing_an_expired_queue():
+    # An earlier viewer left aiosxm holding a tune whose signed URLs have since expired.
+    old = FakeStream([[FakeTrack("a", "Old")]], expired=True)
+    new = FakeStream([[FakeTrack("b", "New")]])
+    client = FakeClient(CHANNELS, None, tunes=[new])
+    client._streams[("channel-xtra", "wave")] = old
+    bridge = FakeBridge(client)
+    src = sxm.SxmSource(bridge, sxm.resolve("1125", bridge))
+    assert _first_track_played(src, new) == "b"
+
+
+def test_xtra_retunes_after_a_track_fails():
+    bad = FakeStream([[FakeTrack("a", "One"), FakeTrack("b", "Two")]], expired=True)
+    good = FakeStream([[FakeTrack("c", "Three")]])
+    bridge = FakeBridge(FakeClient(CHANNELS, None, tunes=[bad, good]))
+    src = sxm.SxmSource(bridge, sxm.resolve("1125", bridge))
+    assert _first_track_played(src, good) == "c"
 
 
 def test_live_channel_decrypts_and_titles(monkeypatch):
