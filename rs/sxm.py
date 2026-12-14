@@ -23,9 +23,11 @@ or in ``<data dir>/siriusxm.env``. It is never written to the plugin settings
 from __future__ import annotations
 
 import asyncio
+import base64
 import bisect
 import collections
 import datetime
+import json
 import logging
 import os
 import re
@@ -50,6 +52,7 @@ NOW_PLAYING_SECONDS = 15     # how often a live channel's track info is refreshe
 CALL_TIMEOUT = 90.0
 MAX_TRACK_FAILURES = 3       # Xtra tracks in a row that won't play before reconnecting
 RECENT_TRACKS = 200          # Xtra track ids remembered, so a refill never repeats one
+HISTORY_FILE = "sxm-history.json"   # per Xtra channel: queue token, kept across launches
 
 _HOST = "https://sxm.invalid"   # placeholder base so relative names resolve to something
 _KEY = "sxm-key"
@@ -424,33 +427,129 @@ class LiveFetcher(hls.Fetcher):
 
 
 # ---- Xtra channels ----------------------------------------------------------------
+# How SiriusXM's Xtra queue works (checked live 2026-12-14; aiosxm 0.3.1 gets it wrong,
+# see MizterB/aiosxm PR #2):
+# - The server keeps ONE position per channel and listener. Every tuneSource resets it,
+#   and a fresh tune always opens with the same few tracks, so every launch played the
+#   same songs.
+# - tuneSource with the sequenceToken does not advance: it hands back the same three
+#   tracks, so a channel ran dry after three songs.
+# - POST playback/play/v1/peek with the token advances one track at a time, and it
+#   keeps working from a token saved by an earlier session, without a tune first. So
+#   the token is saved and a launch carries on where the last one stopped.
+# aiosxm's get_stream() tunes, so Xtra channels use a stream object of their own that
+# aiosxm never tunes; it is only used for each track's playlist, key and segments.
+_API_BASE = "https://api.edge-gateway.siriusxm.com"
+_TUNE_FIELDS = {"hlsVersion": "V3", "mtcVersion": "V2"}
+
+
+def _track_stream(client, channel: ChannelInfo):
+    """A bare aiosxm stream for one Xtra channel's track URLs, keys and segments."""
+    from aiosxm.stream import SxmStream   # imported by Bridge already
+    return SxmStream(client, channel.type, channel.id)
+
+
+def _context_id(token: str) -> Optional[str]:
+    try:
+        data = json.loads(base64.b64decode(token + "=" * (-len(token) % 4)))
+        ctx = data["xtra"]["sourceContextId"]
+    except (ValueError, TypeError, KeyError):
+        return None
+    return ctx if isinstance(ctx, str) and ctx else None
+
+
+def _tracks_of(stream, payload: dict) -> list:
+    # aiosxm's parser reads the payload from the stream; this stream is ours alone.
+    stream._tune_source = payload
+    return list(stream.tracks)
+
+
+async def _xtra_tune(client, stream, channel: ChannelInfo) -> tuple[list, Optional[str]]:
+    """Start the channel over (resets SiriusXM's position): (tracks, token)."""
+    payload = await client.request(
+        method="POST", url=f"{_API_BASE}/playback/play/v1/tuneSource",
+        json={"id": channel.id, "type": channel.type, "manifestVariant": "FULL",
+              "trackResumeSupported": True, **_TUNE_FIELDS})
+    return _tracks_of(stream, payload), payload.get("sequenceToken")
+
+
+async def _xtra_peek(client, stream, channel: ChannelInfo, token: str) -> tuple[list, Optional[str]]:
+    """The track after SiriusXM's current position, which it then moves past: (tracks, token)."""
+    ctx = _context_id(token)
+    if ctx is None:
+        return [], None
+    payload = await client.request(
+        method="POST", url=f"{_API_BASE}/playback/play/v1/peek",
+        json={"id": channel.id, "type": channel.type, "sequenceToken": token,
+              "sourceContextId": ctx, **_TUNE_FIELDS})
+    if not isinstance(payload, dict) or not isinstance(payload.get("streams"), list):
+        return [], None
+    new = payload.get("sequenceToken")
+    if not new or new == token:
+        return [], None
+    return _tracks_of(stream, payload), new
+
+
+class History:
+    """Each Xtra channel's queue token, saved so the next launch carries on from it."""
+
+    _lock = threading.Lock()
+
+    def __init__(self, channel_id: str, path: Optional[str] = None) -> None:
+        self.channel_id = channel_id
+        self.path = path or os.path.join(_data_dir, HISTORY_FILE)
+        entry = self._load().get(channel_id)
+        self.token: Optional[str] = entry.get("token") if isinstance(entry, dict) else None
+
+    def _load(self) -> dict:
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save(self, token: Optional[str]) -> None:
+        if not token or token == self.token:
+            return
+        self.token = token
+        with self._lock:   # other channels write the same file
+            data = self._load()
+            data[self.channel_id] = {"token": token, "saved": int(time.time())}
+            tmp = self.path + ".tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+                os.replace(tmp, self.path)
+            except OSError as exc:   # a full or read-only disk must not stop the audio
+                log.debug("could not save %s: %s", self.path, exc)
+
+
 class TrackFetcher(hls.Fetcher):
     """One Xtra track: playlist, key and segments all through aiosxm."""
 
-    def __init__(self, bridge: Bridge, channel: ChannelInfo, track) -> None:
+    def __init__(self, bridge: Bridge, channel: ChannelInfo, track, stream) -> None:
         self.bridge = bridge
         self.channel = channel
         self.track = track
+        self.stream = stream
         self.url = f"{_HOST}/xtra/{channel.id}/{track.id}/playlist.m3u8"
-
-    def _stream(self, client):
-        return client.get_stream(self.channel.type, self.channel.id)
 
     def playlist(self, url: str) -> tuple[str, str]:
         async def get(client):
-            return await (await self._stream(client)).get_track_playlist(self.track, _KEY, BITRATE)
+            return await self.stream.get_track_playlist(self.track, _KEY, BITRATE)
         return self.bridge.call(get), self.url
 
     def key(self, uri: str) -> bytes:
         async def get(client):
-            return await (await self._stream(client)).get_track_key(self.track)
+            return await self.stream.get_track_key(self.track)
         return self.bridge.call(get)
 
     def segment(self, url: str, stop: threading.Event) -> Optional[bytes]:
         name = url.rsplit("/", 1)[-1]
 
         async def get(client):
-            return await (await self._stream(client)).get_track_segment(self.track, name, BITRATE)
+            return await self.stream.get_track_segment(self.track, name, BITRATE)
         for attempt in range(3):
             try:
                 return self.bridge.call(get)
@@ -462,14 +561,35 @@ class TrackFetcher(hls.Fetcher):
 
 
 class TrackQueue:
-    """Hands out an Xtra channel's tracks one at a time, refilling and never repeating."""
+    """Hands out an Xtra channel's tracks one at a time, carrying on from the last launch."""
 
-    def __init__(self, bridge: Bridge, channel: ChannelInfo) -> None:
+    def __init__(self, bridge: Bridge, channel: ChannelInfo, history: Optional[History] = None) -> None:
         self.bridge = bridge
         self.channel = channel
+        self.history = history or History(channel.id)
+        self.stream = None
+        self._token: Optional[str] = self.history.token
         self._pending: collections.deque = collections.deque()
         self._recent: collections.deque = collections.deque(maxlen=RECENT_TRACKS)
-        self._started = False
+
+    def _advance(self) -> list:
+        ch, token = self.channel, self._token
+
+        async def get(client):
+            if self.stream is None:
+                self.stream = _track_stream(client, ch)
+            if token:
+                try:
+                    tracks, new = await _xtra_peek(client, self.stream, ch, token)
+                    if tracks:
+                        return tracks, new
+                except Exception as exc:   # an old or refused token: start the channel over
+                    log.info("%s: SiriusXM queue can't continue (%s), starting over", ch.title, exc)
+            return await _xtra_tune(client, self.stream, ch)
+        tracks, new = self.bridge.call(get)
+        self._token = new or self._token
+        self.history.save(self._token)
+        return tracks
 
     def next(self):
         for _ in range(4):
@@ -477,16 +597,13 @@ class TrackQueue:
                 track = self._pending.popleft()
                 self._recent.append(track.id)
                 return track
-            ch, first = self.channel, not self._started
-
-            async def fill(client):
-                stream = await client.get_stream(ch.type, ch.id)
-                return list(stream.tracks) if first else await stream.next_tracks()
-            self._started = True
-            batch = self.bridge.call(fill)
-            seen = set(self._recent) | {t.id for t in self._pending}
-            self._pending.extend(t for t in batch if t.url and t.id not in seen)
+            seen = set(self._recent)
+            self._pending.extend(t for t in self._advance() if t.url and t.id not in seen)
         raise hls.HlsError(f"{self.channel.title}: SiriusXM sent no new tracks")
+
+    def restart(self) -> None:
+        """Drop the queued tracks (their URLs may have expired); the next ones come fresh."""
+        self._pending.clear()
 
 
 # ---- the source RadioSource reads ------------------------------------------------
@@ -530,7 +647,7 @@ class SxmSource:
             track = queue.next()
             title = f"{track.artist} - {track.title}" if track.artist and track.title else (track.title or None)
             log.debug("%s: Xtra track %r", self.channel.title, title)
-            fetcher = TrackFetcher(self.bridge, self.channel, track)
+            fetcher = TrackFetcher(self.bridge, self.channel, track, queue.stream)
             art = track_art(track)
             # The pacer's clock is when the audio fetched so far runs out: this track starts then.
             schedule.add(max(pacer.clock, time.monotonic()) + PRIME_SECONDS, title, art)
@@ -546,5 +663,7 @@ class SxmSource:
             except Exception as exc:
                 log.warning("%s: Xtra track %r failed: %s", self.channel.title, title, exc)
             failures = 0 if played else failures + 1
+            if not played:
+                queue.restart()
             if failures >= MAX_TRACK_FAILURES:
                 raise hls.HlsError(f"{failures} SiriusXM Xtra tracks in a row would not play")

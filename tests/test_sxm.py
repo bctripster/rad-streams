@@ -1,5 +1,8 @@
 """SiriusXM (sxm:) stations and AES-128 HLS, with a fake aiosxm client."""
 import asyncio
+import base64
+import collections
+import json
 import threading
 from dataclasses import dataclass, field
 from typing import Optional
@@ -127,19 +130,20 @@ def track_playlist(n=2):
 
 @dataclass
 class FakeStream:
-    batches: list
+    batches: list             # an Xtra channel's queue: [first tune's tracks, then each peek's]
     sent: list = field(default_factory=list)
     live_text: str = ""
+    expired: tuple = ()       # track ids whose signed URLs have run out
+    pos: int = 0              # SiriusXM's position in the queue (server side)
+    _tune_source: Optional[dict] = None
 
     @property
     def tracks(self):
-        return self.batches[0]
-
-    async def next_tracks(self):
-        self.batches.pop(0) if len(self.batches) > 1 else None
-        return self.batches[0]
+        return self._tune_source["streams"] if self._tune_source else self.batches[0]
 
     async def get_track_playlist(self, track, key_url, bitrate):
+        if track.id in self.expired:
+            raise RuntimeError("HTTP 403: expired token")
         return track_playlist()
 
     async def get_track_key(self, track):
@@ -156,9 +160,17 @@ class FakeStream:
         return KEY
 
 
+def token(n):
+    raw = json.dumps({"xtra": {"sourceContextId": "wave#me"}, "n": n}).encode()
+    return base64.b64encode(raw).decode().rstrip("=")
+
+
 class FakeClient:
+    """aiosxm's client, plus SiriusXM's Xtra endpoints as they behave for real."""
+
     def __init__(self, channels, stream, now=None):
         self.channels, self.stream, self.now = channels, stream, now
+        self.calls = []
 
     async def get_channels(self):
         return self.channels
@@ -168,6 +180,18 @@ class FakeClient:
 
     async def get_now_playing(self, channel_id):
         return self.now
+
+    async def request(self, method, url, json=None):
+        st, ep = self.stream, url.rsplit("/", 1)[-1]
+        self.calls.append(ep)
+        if ep == "tuneSource":       # always starts the queue over
+            st.pos = 0
+        elif ep == "peek":           # one step on from the server's position, whatever the token
+            assert json["sourceContextId"] == "wave#me"
+            if st.pos + 1 >= len(st.batches):
+                return {"streams": st.batches[st.pos], "sequenceToken": json["sequenceToken"]}
+            st.pos += 1
+        return {"streams": st.batches[st.pos], "sequenceToken": token(st.pos)}
 
 
 class FakeBridge:
@@ -268,6 +292,64 @@ def test_xtra_gives_up_when_no_new_tracks():
     with pytest.raises(hls.HlsError, match="no new tracks"):
         for _ in src.chunks(threading.Event()):
             pass
+
+
+@pytest.fixture(autouse=True)
+def _xtra_uses_the_fake_stream(monkeypatch):
+    monkeypatch.setattr(sxm, "_track_stream", lambda client, channel: client.stream)
+
+
+def _launch(stream, n_chunks):
+    """One viewer: play n_chunks (each fake track is 2), return the track ids heard."""
+    client = FakeClient(CHANNELS, stream)
+    bridge = FakeBridge(client)
+    src = sxm.SxmSource(bridge, sxm.resolve("1125", bridge))
+    stream.sent.clear()
+    for i, _ in enumerate(src.chunks(threading.Event()), 1):
+        if i == n_chunks:
+            break
+    return [t for t, _ in stream.sent][::2], client.calls
+
+
+def _tracks(names):
+    return [FakeTrack(x, x.upper()) for x in names]
+
+
+def test_xtra_continues_past_the_first_three_tracks():
+    a, b, c, d, e = _tracks("abcde")
+    heard, calls = _launch(FakeStream([[a, b, c], [d], [e]]), 10)
+    assert heard == ["a", "b", "c", "d", "e"]
+    assert calls == ["tuneSource", "peek", "peek"]
+
+
+def test_xtra_launch_carries_on_from_last_time():
+    a, b, c, d, e = _tracks("abcde")
+    stream = FakeStream([[a, b, c], [d], [e]])
+    assert _launch(stream, 2)[0] == ["a"]
+    heard, calls = _launch(stream, 2)        # no tune: that would start the queue over
+    assert heard == ["d"] and calls == ["peek"]
+    assert _launch(stream, 2)[0] == ["e"]
+
+
+def test_xtra_bad_saved_token_starts_over(tmp_path):
+    sxm.History("wave").save("not-a-token")
+    a, b = _tracks("ab")
+    heard, calls = _launch(FakeStream([[a], [b]]), 2)
+    assert heard == ["a"] and calls == ["tuneSource"]
+
+
+def test_xtra_failed_track_is_replaced_by_a_fresh_one():
+    a, b, c = _tracks("abc")
+    heard, _ = _launch(FakeStream([[a, b], [c]], expired=("a", "b")), 2)
+    assert heard == ["c"]      # not b: queued with a, its URL may be just as stale
+
+
+def test_history_file_survives_bad_contents(tmp_path):
+    path = tmp_path / "h.json"
+    path.write_text("not json")
+    sxm.History("wave", str(path)).save("t1")
+    assert sxm.History("wave", str(path)).token == "t1"
+    assert sxm.History("other", str(path)).token is None
 
 
 def test_live_channel_decrypts_and_titles(monkeypatch):

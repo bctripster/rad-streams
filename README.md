@@ -114,7 +114,9 @@ change the login. Then press **Validate**: it signs in, finds each channel and p
 
 - **Live channels** play like any HLS station, about 30 seconds behind the SiriusXM app.
 - **Xtra channels** are a queue of songs rather than one stream. Rad Streams plays them back to back without
-  skipping, so the queue never runs into SiriusXM's skip limits.
+  skipping, so the queue never runs into SiriusXM's skip limits. Each launch carries on where the last one
+  stopped (the queue position is kept in `sxm-history.json` in the data folder) instead of starting the
+  channel over with the same songs.
 - Each SiriusXM channel being watched is one stream on your account. SiriusXM may limit how many play at once.
 - This uses SiriusXM's web player API without SiriusXM's endorsement, for personal use with your own
   subscription. A change on SiriusXM's side can break it until aiosxm is updated.

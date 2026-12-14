@@ -265,6 +265,7 @@ class RadioSource:
         self._thread: Optional[threading.Thread] = None
         self._decoder: Optional[subprocess.Popen] = None
         self._decoder_started = 0.0
+        self._waiting_since: Optional[float] = None   # first feed not yet answered by decoded audio
         self._probe_next = False
 
     # ---- lifecycle -----------------------------------------------------
@@ -409,7 +410,13 @@ class RadioSource:
         dec = self._decoder
         if dec is None or dec.poll() is not None:
             raise RuntimeError("audio decoder exited")
-        if time.time() - max(self.last_audio, self._decoder_started) > NO_AUDIO_SECONDS:
+        # Count from the first input the decoder hasn't answered, not from the last
+        # output: HLS and SiriusXM arrive a ~10 s segment at a time, so a normal gap
+        # between segments (with 30 s still buffered) used to trip this and reconnect.
+        now = time.time()
+        if self._waiting_since is None or self.last_audio >= self._waiting_since:
+            self._waiting_since = now
+        elif now - self._waiting_since > NO_AUDIO_SECONDS:
             self._probe_next = not self._probe_next
             raise RuntimeError(f"no audio decoded for {NO_AUDIO_SECONDS}s")
         try:
@@ -429,6 +436,7 @@ class RadioSource:
                                          stderr=subprocess.DEVNULL, bufsize=0)
         dec = self._decoder
         self._decoder_started = time.time()
+        self._waiting_since = None
 
         def pump():
             while True:

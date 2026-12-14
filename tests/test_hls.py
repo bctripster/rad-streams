@@ -2,6 +2,7 @@
 import json
 import subprocess
 import time
+import pytest
 
 from rs import audio, hls, validate
 from rs.config import RenderSettings, Station
@@ -103,3 +104,32 @@ def test_hls_station_renders_end_to_end(tmp_path):
                           "-af", "volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
     mean = float(vol.split("mean_volume:")[1].split("dB")[0])
     assert mean > -40, vol[-400:]
+
+
+class _FakeDecoder:
+    class stdin:
+        @staticmethod
+        def write(data):
+            pass
+
+        @staticmethod
+        def flush():
+            pass
+
+    @staticmethod
+    def poll():
+        return None
+
+
+def test_segment_gaps_are_not_mistaken_for_a_dead_decoder(monkeypatch):
+    src = audio.RadioSource("http://x/a.m3u8", "Test FM")
+    src._decoder = _FakeDecoder()
+    clock = [0.0]
+    monkeypatch.setattr(audio.time, "time", lambda: clock[0])
+    src._feed(b"seg1")
+    src.last_audio = 0.5            # decoded straight away
+    clock[0] = 17.0                 # next segment 17 s later: normal for HLS, buffer still full
+    src._feed(b"seg2")
+    clock[0] = 33.0                 # but this time nothing came out for 16 s of input
+    with pytest.raises(RuntimeError, match="no audio decoded"):
+        src._feed(b"seg3")
