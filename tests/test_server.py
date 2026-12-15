@@ -34,7 +34,7 @@ def env(tmp_path):
     # Padding off here so these tests time the real stream, not the null prelude
     # (that has its own test below).
     srv = RadioServer(stations, settings, port=0, linger_seconds=1.5, runner_factory=factory,
-                      startup_padding_bytes=0, startup_boost_seconds=0)
+                      startup_padding_bytes=0, min_bytes_per_sec=0)
     srv.start()
     yield srv, stations, started, tmp_path
     srv.stop()
@@ -171,23 +171,31 @@ def test_startup_padding_fills_proxy_buffer_at_once(tmp_path):
         # the whole prelude arrives straight away, well before the renderer could fill it
         assert wait_for(lambda: len(v.data) >= STARTUP_PADDING_BYTES, 2), \
             f"only {len(v.data)} bytes after 2 s"
-        # boost: for the first seconds the stream is topped up to ~512 KB/s
+        # the stream is topped up to at least ~512 KB/s from the start ...
+        t_start = time.monotonic()
         time.sleep(3.0)
         boosted = len(v.data) - STARTUP_PADDING_BYTES
         assert boosted >= 0.7 * 512 * 1024 * 3.0, f"only {boosted} bytes in the first 3 s"
         assert wait_for(lambda: len(v.data) > STARTUP_PADDING_BYTES + 2_000_000, 10)
+        # ... and keeps that floor later on (it used to stop after 6 s, leaving
+        # Dispatcharr's 256 KB chunks seconds apart and the player stalled)
+        time.sleep(max(0.0, 7.0 - (time.monotonic() - t_start)))
+        before = len(v.data)
+        time.sleep(2.0)
+        later = len(v.data) - before
+        assert later >= 0.7 * 512 * 1024 * 2.0, f"only {later} bytes in 2 s after the 7 s mark"
         v.close()
         data = bytes(v.data)
         pad, live = data[:STARTUP_PADDING_BYTES], data[STARTUP_PADDING_BYTES:]
         assert pad == NULL_TS_PACKET * (STARTUP_PADDING_BYTES // TS_PACKET)
-        # boost padding may come first while the renderer starts; skip it
+        # padding may come first while the renderer starts; skip it
         real = [live[i:i + TS_PACKET] for i in range(0, len(live) - TS_PACKET + 1, TS_PACKET)
                 if live[i:i + TS_PACKET] != NULL_TS_PACKET]
         assert real and real[0][:1] == b"\x47", "no real packets after the padding"
         # first viewer: the renderer starts after the prelude, so live data begins with its PAT
         pids = {((p[1] & 0x1F) << 8) | p[2] for p in real[:50]}
         assert 0 in pids, "PAT missing from the start of the live stream"
-        # boost padding is interleaved, not one block replacing real data
+        # padding is interleaved, not one block replacing real data
         assert len(real) * TS_PACKET > 200_000
         # nothing was spliced mid-packet: every packet starts with the sync byte
         whole = len(data) - len(data) % TS_PACKET

@@ -37,13 +37,16 @@ READ_SIZE = TS_PACKET * 64          # ~12 KB per read from ffmpeg
 NULL_TS_PACKET = b"\x47\x1f\xff\x10" + b"\xff" * (TS_PACKET - 4)
 STARTUP_PADDING_BYTES = TS_PACKET * 1361 * 4 + TS_PACKET * 256   # 4 proxy chunks + margin
 PADDING_WRITE = NULL_TS_PACKET * 349                             # ~64 KB per write
-# The proxy also only forwards whole ~256 KB chunks, so after the prelude the
-# first *real* chunk would still take seconds to fill at 1-2 Mbit/s. For the
-# first few seconds each viewer's stream is topped up with null packets to
-# about 4 Mbit/s (what software encoding used to produce), so real frames
-# reach the player within a second or so. Afterwards nothing is added.
-STARTUP_BOOST_SECONDS = 6.0
-STARTUP_BOOST_BYTES_PER_SEC = 512 * 1024
+# The proxy also only forwards whole ~256 KB chunks, so at a still-image
+# channel's real rate (~0.3-2 Mbit/s) each chunk takes seconds to fill and the
+# player gets nothing in between. Every viewer's stream is therefore topped up
+# with null packets to at least MIN_BYTES_PER_SEC (~4 Mbit/s) for its whole
+# life, so chunks leave every ~0.5 s. This used to be a 6 s startup boost
+# only; when it ended, chunk spacing jumped from 0.5 s to ~6 s and the player
+# stalled for ~4 s right after the channel loaded (v0.7.2). Stations whose real
+# rate is above the floor get no padding.
+MIN_BYTES_PER_SEC = 512 * 1024
+MIN_RATE_CREDIT_SECONDS = 0.5      # a burst of real data excuses at most this much padding
 CLIENT_QUEUE_CHUNKS = 400           # ~5 MB, ~13 s at 3 Mbps; slower clients are dropped
 DEFAULT_PORT = 5980
 RESTART_BACKOFF = 3.0
@@ -253,13 +256,11 @@ class RadioServer:
                  host: str = "127.0.0.1", port: int = DEFAULT_PORT, linger_seconds: float = 10.0,
                  runner_factory: RunnerFactory = default_runner_factory,
                  startup_padding_bytes: int = STARTUP_PADDING_BYTES,
-                 startup_boost_seconds: float = STARTUP_BOOST_SECONDS,
-                 startup_boost_bytes_per_sec: int = STARTUP_BOOST_BYTES_PER_SEC):
+                 min_bytes_per_sec: int = MIN_BYTES_PER_SEC):
         self.settings = settings
         # Whole null packets only, so the stream stays packet-aligned.
         self.startup_padding_bytes = max(0, startup_padding_bytes) // TS_PACKET * TS_PACKET
-        self.startup_boost_seconds = max(0.0, startup_boost_seconds)
-        self.startup_boost_rate = max(0, startup_boost_bytes_per_sec)
+        self.min_rate = max(0, min_bytes_per_sec)
         self.factory = runner_factory
         self.linger = linger_seconds
         self.host, self.port = host, port
@@ -371,12 +372,11 @@ class RadioServer:
                     return
                 try:
                     t0 = time.monotonic()
-                    sent = 0                        # bytes after the prelude, real + boost padding
-                    boost_end = t0 + (server.startup_boost_seconds if server.startup_boost_rate else 0)
+                    sent = 0                        # bytes after the prelude, real + padding
+                    rate = server.min_rate
                     while not server._stop.is_set():
-                        boosting = time.monotonic() < boost_end
                         try:
-                            chunk = client.q.get(timeout=0.1 if boosting else 1.0)
+                            chunk = client.q.get(timeout=0.1 if rate else 1.0)
                         except queue.Empty:
                             chunk = b""
                         if chunk is None:
@@ -384,14 +384,15 @@ class RadioServer:
                         if chunk:
                             self.wfile.write(chunk)
                             sent += len(chunk)
-                        if boosting:
-                            # Top up to the boost rate between whole packets
+                        if rate:
+                            # Top up to the minimum rate between whole packets
                             # (_pump only pushes whole packets).
-                            due = int(server.startup_boost_rate * (time.monotonic() - t0)) - sent
-                            due = min(due, len(PADDING_WRITE)) // TS_PACKET * TS_PACKET
-                            if due > 0:
-                                self.wfile.write(PADDING_WRITE[:due])
-                                sent += due
+                            due = int(rate * (time.monotonic() - t0))
+                            sent = min(sent, due + int(rate * MIN_RATE_CREDIT_SECONDS))
+                            pad = min(due - sent, len(PADDING_WRITE)) // TS_PACKET * TS_PACKET
+                            if pad > 0:
+                                self.wfile.write(PADDING_WRITE[:pad])
+                                sent += pad
                 except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
                     pass
                 finally:
