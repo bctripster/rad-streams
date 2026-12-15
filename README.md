@@ -171,10 +171,14 @@ players discard. Dispatcharr's proxy waits for about 1 MB of a stream before it
 sends anything to a viewer, and a still-picture channel (especially with VAAPI,
 which ignores the bitrate setting on older Intel GPUs) can take 8 seconds or more
 to produce that much. The null packets fill that buffer at once. The proxy also
-only forwards whole ~256 KB chunks, so for the first 6 seconds each viewer's
-stream is topped up with more null packets to about 4 Mbit/s; after that
-nothing is added. Together these get the first real frames to the player in
-about a second instead of 8+ (since v0.6.2), for about 4 MB extra per tune-in.
+only forwards whole ~256 KB chunks, so each viewer's stream is also topped up
+with null packets to at least about 4 Mbit/s for as long as it plays. Stations
+that already send more than that get no padding. Together these get the first
+real frames to the player in about a second instead of 8+, and chunks keep
+arriving about every half second. Before v0.7.2 the top-up stopped after
+6 seconds; chunks then came ~6 s apart and the picture stalled for a few
+seconds just after a channel loaded. The cost is up to ~4 Mbit/s per viewer
+between Dispatcharr and the player.
 
 Audio and video are paced against one clock. If the station drops, the
 renderer reconnects with backoff and plays silence meanwhile, and the panel
