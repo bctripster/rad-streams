@@ -357,7 +357,7 @@ def test_advanced_section_holds_the_technical_settings():
     section = next(f for f in fields if f["type"] == "section")
     assert section == {"id": "advanced", "label": "Advanced", "type": "section", "collapsed": True}
     inside = {f["id"] for f in fields if f.get("section") == "advanced"}
-    assert inside == {"resolution", "video_kbps", "video_encoder", "port"}
+    assert inside == {"resolution", "video_kbps", "video_encoder", "vaapi_rate", "port"}
     sections = {f["id"] for f in fields if f["type"] == "section"}
     assert all(f["section"] in sections for f in fields if "section" in f)
 

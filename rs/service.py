@@ -154,13 +154,12 @@ class Service:
 
     @staticmethod
     def _prewarm_encoder(settings) -> None:
-        """Test a GPU encoder now, so a first viewer doesn't wait for the test."""
-        if settings.video_encoder == "software":
-            return
-
+        """Test a GPU encoder (and ffmpeg's input options) now, so a first viewer doesn't wait."""
         def work():
             try:
-                encoder.resolve(settings.video_encoder)
+                encoder.input_queue_opts("ffmpeg", 64)
+                if settings.video_encoder != "software":
+                    encoder.resolve(settings.video_encoder, vaapi_rate=settings.vaapi_rate)
             except Exception:
                 log.exception("encoder test failed")
         threading.Thread(target=work, name="encoder-probe", daemon=True).start()

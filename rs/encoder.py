@@ -34,10 +34,13 @@ EARLY_EXIT_SECONDS = 15.0
 SOFTWARE_CRF = 23           # libx264 quality target; the bitrate setting caps it
 # VAAPI rate control. Some Intel drivers (older iGPUs such as the UHD 630) accept
 # only constant QP and reject a bitrate ("Driver does not support CBR RC mode").
-# The mode is tested once per process; CBR is tried first because it keeps to
-# the bitrate setting.
+# The mode is tested once per process. The "VAAPI Rate Control" setting picks
+# which mode is tried first: "auto" and "cbr" try CBR first (it keeps to the
+# bitrate setting), "cqp" tries constant QP first (steady quality, the bitrate
+# setting is ignored). The other mode is the fallback either way, so a driver
+# that can't do the chosen mode still works.
 VAAPI_CQP = 28
-VAAPI_RATE_MODES = ("cbr", "cqp")
+VAAPI_RATE_ORDER = {"auto": ("cbr", "cqp"), "cbr": ("cbr", "cqp"), "cqp": ("cqp", "cbr")}
 FFMPEG_LOG_MAX = 2 * 1024 * 1024
 
 
@@ -131,9 +134,49 @@ def describe(encoder: str, video_kbps: Optional[int] = None, ffmpeg: str = "ffmp
 _vaapi_modes: dict = {}       # ffmpeg path -> the rate mode that passed the test
 
 
-def vaapi_rate_mode(ffmpeg: str = "ffmpeg") -> str:
-    """The VAAPI rate mode the last test found ("cbr" if none has run yet)."""
-    return _vaapi_modes.get(ffmpeg, "cbr")
+def rate_order(vaapi_rate: str = "auto") -> tuple:
+    """The VAAPI rate modes to try, in order, for a "VAAPI Rate Control" setting."""
+    return VAAPI_RATE_ORDER.get(vaapi_rate, VAAPI_RATE_ORDER["auto"])
+
+
+def vaapi_rate_mode(ffmpeg: str = "ffmpeg", vaapi_rate: str = "auto") -> str:
+    """The VAAPI rate mode the last test found; untested, the setting's first choice."""
+    return _vaapi_modes.get(ffmpeg) or rate_order(vaapi_rate)[0]
+
+
+# -thread_queue_size used to be an input option. ffmpeg 9.1 made it a muxer
+# option and refuses it before -i ("cannot be applied to input url"), which
+# stopped every renderer at once. Each ffmpeg binary is checked once.
+_tqs_ok: dict = {}            # ffmpeg path -> True if it takes -thread_queue_size on an input
+_tqs_lock = threading.Lock()  # separate from _resolve_lock: probe() runs under that one
+
+
+def _input_queue_supported(ffmpeg: str) -> bool:
+    with _tqs_lock:
+        ok = _tqs_ok.get(ffmpeg)
+        if ok is None:
+            cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "16x16", "-framerate", "5",
+                   "-thread_queue_size", "8", "-i", "pipe:0",
+                   "-frames:v", "1", "-f", "null", "-"]
+            try:
+                proc = subprocess.run(cmd, input=bytes(16 * 16 * 3), stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.PIPE, timeout=PROBE_TIMEOUT)
+                err = proc.stderr.decode("utf-8", "replace") if proc.stderr else ""
+                # Only the option error counts; any other failure says nothing about
+                # the option, so keep it (that's how every earlier ffmpeg worked).
+                ok = not (proc.returncode != 0 and "thread_queue_size" in err)
+            except (OSError, subprocess.SubprocessError):
+                ok = True
+            if not ok:
+                log.info("this ffmpeg doesn't take -thread_queue_size on inputs; leaving it out")
+            _tqs_ok[ffmpeg] = ok
+        return ok
+
+
+def input_queue_opts(ffmpeg: str, size: int) -> list[str]:
+    """``["-thread_queue_size", "<size>"]`` for an input, or [] if this ffmpeg refuses it."""
+    return ["-thread_queue_size", str(size)] if _input_queue_supported(ffmpeg) else []
 
 
 def _test_encode(encoder: str, ffmpeg: str, timeout: float, frames: int,
@@ -147,7 +190,8 @@ def _test_encode(encoder: str, ffmpeg: str, timeout: float, frames: int,
     pre, fmt, codec = video_args(encoder, 1000, 10, rate_mode=rate_mode)
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", *pre,
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-framerate", "5",
-           "-i", "pipe:0", "-frames:v", str(frames), "-vf", fmt, *codec, "-f", "null", "-"]
+           *input_queue_opts(ffmpeg, 64), "-i", "pipe:0",
+           "-frames:v", str(frames), "-vf", fmt, *codec, "-f", "null", "-"]
     try:
         # -nostdin only stops ffmpeg reading keys; the frames still come through pipe:0.
         proc = subprocess.run(cmd, input=bytes(w * h * 3 * frames),
@@ -168,22 +212,27 @@ def _test_encode(encoder: str, ffmpeg: str, timeout: float, frames: int,
     return lines[0][:200] if lines else f"ffmpeg exited with code {proc.returncode}"
 
 
-def probe(encoder: str, ffmpeg: str = "ffmpeg", timeout: float = PROBE_TIMEOUT) -> Optional[str]:
+def probe(encoder: str, ffmpeg: str = "ffmpeg", timeout: float = PROBE_TIMEOUT,
+          vaapi_rate: str = "auto") -> Optional[str]:
     """Test ``encoder`` with the options a stream will use. Returns None if it
     works, else a short reason.
 
-    VAAPI tries each rate mode in turn (a one-frame encode each) and remembers
-    the first that works, so a driver that only does constant QP still passes
-    and the stream then uses constant QP too.
+    VAAPI tries each rate mode in the order ``vaapi_rate`` asks for (a one-frame
+    encode each) and remembers the first that works, so a driver that only does
+    constant QP still passes and the stream then uses constant QP too.
     """
     if encoder == "vaapi":
         if not render_device():
             return "no /dev/dri render device (pass the GPU through to the container)"
         reasons = []
-        for mode in VAAPI_RATE_MODES:
+        order = rate_order(vaapi_rate)
+        for mode in order:
             reason = _test_encode(encoder, ffmpeg, timeout, 1, rate_mode=mode)
             if reason is None:
                 _vaapi_modes[ffmpeg] = mode
+                if vaapi_rate != "auto" and mode != order[0]:
+                    log.warning("VAAPI %s rate control isn't supported here (%s); using %s",
+                                order[0].upper(), reasons[0], mode.upper())
                 return None
             reasons.append(reason)
             if reason in ("ffmpeg not found", "the test encode timed out"):
@@ -209,18 +258,19 @@ _resolved: dict = {}
 _resolve_lock = threading.Lock()
 
 
-def resolve(encoder: str, ffmpeg: str = "ffmpeg") -> tuple[str, Optional[str]]:
+def resolve(encoder: str, ffmpeg: str = "ffmpeg", vaapi_rate: str = "auto") -> tuple[str, Optional[str]]:
     """The encoder to use for ``encoder``, and why it fell back (None if it didn't).
 
     A GPU encoder is tested once per process; if the test fails the software
-    encoder is used, so a missing driver never takes the channels down.
+    encoder is used, so a missing driver never takes the channels down. A
+    settings change goes through forget(), so ``vaapi_rate`` needn't be in the key.
     """
     if encoder not in VIDEO_ENCODERS or encoder == "software":
         return "software", None
     with _resolve_lock:      # one test per encoder, even when stations start together
         key = (encoder, ffmpeg)
         if key not in _resolved:
-            reason = probe(encoder, ffmpeg)
+            reason = probe(encoder, ffmpeg, vaapi_rate=vaapi_rate)
             if reason:
                 log.warning("%s encoding unavailable (%s); using software encoding",
                             ENCODER_LABELS.get(encoder, encoder), reason)
@@ -242,16 +292,21 @@ def mark_failed(encoder: str, reason: str, ffmpeg: str = "ffmpeg") -> None:
 
 
 def forget() -> None:
-    """Drop every remembered test result, so each GPU encoder is tested again (on Sync)."""
+    """Drop every remembered test result, so each GPU encoder is tested again (on Sync).
+
+    The -thread_queue_size check goes too, in case ffmpeg was upgraded.
+    """
     with _resolve_lock:
         _resolved.clear()
         _vaapi_modes.clear()
+    with _tqs_lock:
+        _tqs_ok.clear()
 
 
 def build_command(width: int, height: int, render_fps: float, output_fps: int, video_kbps: int,
                   audio_kbps: int, audio_fd: int, output: str, *, ffmpeg: str = "ffmpeg",
                   smooth: bool = True, video_encoder: str = "software",
-                  x264_preset: str = "veryfast") -> list[str]:
+                  x264_preset: str = "veryfast", vaapi_rate: str = "auto") -> list[str]:
     """``video_encoder`` should already be ``resolve()``-d: it isn't tested here."""
     gop = max(1, int(output_fps * 2))  # keyframe every 2 s so viewers join quickly
     # framerate= blends neighbouring frames, which turns the few-fps render
@@ -259,13 +314,13 @@ def build_command(width: int, height: int, render_fps: float, output_fps: int, v
     vf = (f"framerate=fps={output_fps}:interp_start=0:interp_end=255:scene=100"
           if smooth else f"fps={output_fps}")
     pre, fmt, codec = video_args(video_encoder, video_kbps, gop, x264_preset,
-                                 rate_mode=vaapi_rate_mode(ffmpeg))
+                                 rate_mode=vaapi_rate_mode(ffmpeg, vaapi_rate))
     cmd = [
         ffmpeg, "-hide_banner", "-loglevel", "warning", "-nostdin", *pre,
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
-        "-framerate", f"{render_fps:g}", "-thread_queue_size", "64", "-i", "pipe:0",
+        "-framerate", f"{render_fps:g}", *input_queue_opts(ffmpeg, 64), "-i", "pipe:0",
         "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS),
-        "-thread_queue_size", "256", "-i", f"pipe:{audio_fd}",
+        *input_queue_opts(ffmpeg, 256), "-i", f"pipe:{audio_fd}",
         "-map", "0:v", "-map", "1:a",
         "-vf", f"{vf},{fmt}",
         *codec,
@@ -284,13 +339,14 @@ class Encoder:
     def __init__(self, width: int, height: int, *, render_fps: float, output_fps: int,
                  video_kbps: int, audio_kbps: int, output: Union[str, IO[bytes]],
                  ffmpeg: str = "ffmpeg", smooth: bool = True, log_path: Optional[str] = None,
-                 video_encoder: str = "software", x264_preset: str = "veryfast"):
+                 video_encoder: str = "software", x264_preset: str = "veryfast",
+                 vaapi_rate: str = "auto"):
         self.width, self.height = width, height
         self.args = dict(render_fps=render_fps, output_fps=output_fps, video_kbps=video_kbps,
                          audio_kbps=audio_kbps, ffmpeg=ffmpeg, smooth=smooth,
-                         x264_preset=x264_preset)
+                         x264_preset=x264_preset, vaapi_rate=vaapi_rate)
         # A GPU encoder is tested (once per process) before it's used.
-        self.args["video_encoder"], self.fallback_reason = resolve(video_encoder, ffmpeg)
+        self.args["video_encoder"], self.fallback_reason = resolve(video_encoder, ffmpeg, vaapi_rate)
         self.output = output
         self.log_path = log_path
         self.proc: Optional[subprocess.Popen] = None

@@ -22,6 +22,9 @@ TEXT_PATTERNS = ("cycle", "random", "corners")
 # How each station's video is encoded. "software" is libx264; the others hand
 # the H.264 encode to a GPU and fall back to software when it isn't usable.
 VIDEO_ENCODERS = ("software", "vaapi", "qsv", "nvenc")
+# VAAPI rate control: "auto" (bitrate if the GPU can, else constant quality),
+# "cbr" (keep to Video Bitrate) or "cqp" (constant quality, bitrate ignored).
+VAAPI_RATES = ("auto", "cbr", "cqp")
 
 # Optional "key=value" columns after the Channel # column.
 OPTION_KEYS = ("id", "logo")
@@ -376,6 +379,7 @@ class RenderSettings:
     weather_refresh_minutes: float = 15.0
     video_encoder: str = "software"  # one of VIDEO_ENCODERS
     x264_preset: str = "veryfast"    # software encoder speed, one of X264_PRESETS
+    vaapi_rate: str = "auto"         # VAAPI rate control, one of VAAPI_RATES
     data_dir: str = DEFAULT_DATA_DIR
 
     @classmethod

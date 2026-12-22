@@ -32,14 +32,14 @@ except ImportError:  # pragma: no cover - Windows
 try:  # relative when Dispatcharr imports us as a package, absolute in tests
     from .rs import encoder, net, reports, sxm, validate
     from .rs.channels import ChannelSync, Models
-    from .rs.config import (CPU_MODES, RESOLUTIONS, TABLE_COLUMNS, VIDEO_ENCODERS, ParseResult,
-                            RenderSettings, parse_rows, parse_stations, rows_from_text)
+    from .rs.config import (CPU_MODES, RESOLUTIONS, TABLE_COLUMNS, VAAPI_RATES, VIDEO_ENCODERS,
+                            ParseResult, RenderSettings, parse_rows, parse_stations, rows_from_text)
     from .rs.server import DEFAULT_PORT
 except ImportError:
     from rs import encoder, net, reports, sxm, validate
     from rs.channels import ChannelSync, Models
-    from rs.config import (CPU_MODES, RESOLUTIONS, TABLE_COLUMNS, VIDEO_ENCODERS, ParseResult,
-                           RenderSettings, parse_rows, parse_stations, rows_from_text)
+    from rs.config import (CPU_MODES, RESOLUTIONS, TABLE_COLUMNS, VAAPI_RATES, VIDEO_ENCODERS,
+                           ParseResult, RenderSettings, parse_rows, parse_stations, rows_from_text)
     from rs.server import DEFAULT_PORT
 
 _log = logging.getLogger("plugins.rad_streams")
@@ -114,7 +114,7 @@ class _Report:
 
 class Plugin:
     name = "Rad Streams"
-    version = "0.7.2"
+    version = "0.7.3"
     description = ("Internet radio stations as TV channels: photos of each station's city, "
                    "the current track and local weather, with the station playing underneath.")
 
@@ -164,6 +164,15 @@ class Plugin:
          "help_text": "A GPU takes the video encoding off the CPU. The container needs the GPU "
                       "passed through (/dev/dri, or the NVIDIA runtime). Sync tests it and uses "
                       "software encoding if it doesn't work."},
+        {"id": "vaapi_rate", "label": "VAAPI Rate Control", "type": "select", "default": "auto",
+         "section": "advanced",
+         "options": [{"value": "auto", "label": "Auto (bitrate if the GPU supports it)"},
+                     {"value": "cbr", "label": "Bitrate (keeps to Video Bitrate)"},
+                     {"value": "cqp", "label": "Constant quality (ignores Video Bitrate)"}],
+         "help_text": "VAAPI only. Bitrate keeps each station at the Video Bitrate; detailed "
+                      "pictures such as starfields need 4000 kbps or more at 1080p or they "
+                      "shimmer. Constant quality keeps the picture steady and lets the bitrate "
+                      "follow it. Sync falls back to the other mode if the GPU can't do this one."},
         {"id": "port", "label": "Server Port", "type": "number", "default": DEFAULT_PORT,
          "min": 1024, "max": 65535, "step": 1, "section": "advanced",
          "help_text": "Local port for the channel streams (127.0.0.1 only). Change it if something else uses it."},
@@ -414,7 +423,7 @@ class Plugin:
         if render.video_encoder != "software":
             progress(88, f"Testing {encoder.ENCODER_LABELS[render.video_encoder]}")
             # Test the GPU here too (same container), so Sync can say if it isn't used.
-            reason = encoder.probe(render.video_encoder)
+            reason = encoder.probe(render.video_encoder, vaapi_rate=render.vaapi_rate)
             if reason:
                 extra.insert(0, f"{encoder.ENCODER_LABELS[render.video_encoder]} isn't working "
                                 f"({reason}), so software encoding is used")
@@ -535,6 +544,8 @@ class Plugin:
             credit_seconds=0.0 if settings.get("credit_mode") == "always" else 5.0,
             video_encoder=(settings.get("video_encoder")
                            if settings.get("video_encoder") in VIDEO_ENCODERS else "software"),
+            vaapi_rate=(settings.get("vaapi_rate")
+                        if settings.get("vaapi_rate") in VAAPI_RATES else "auto"),
             output_fps=output_fps,
             x264_preset=preset,
             data_dir=str(self.data_dir),
