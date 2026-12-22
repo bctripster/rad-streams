@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Rad Streams",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Internet radio stations as TV channels: photos of each station's city, the current track and local weather, with the station playing underneath.",
   "author": "Bob",
   "capabilities": [
@@ -210,6 +210,28 @@
         }
       ],
       "help_text": "A GPU takes the video encoding off the CPU. The container needs the GPU passed through (/dev/dri, or the NVIDIA runtime). Sync tests it and uses software encoding if it doesn't work."
+    },
+    {
+      "id": "vaapi_rate",
+      "label": "VAAPI Rate Control",
+      "type": "select",
+      "default": "auto",
+      "section": "advanced",
+      "options": [
+        {
+          "value": "auto",
+          "label": "Auto (bitrate if the GPU supports it)"
+        },
+        {
+          "value": "cbr",
+          "label": "Bitrate (keeps to Video Bitrate)"
+        },
+        {
+          "value": "cqp",
+          "label": "Constant quality (ignores Video Bitrate)"
+        }
+      ],
+      "help_text": "VAAPI only. Bitrate keeps each station at the Video Bitrate; detailed pictures such as starfields need 4000 kbps or more at 1080p or they shimmer. Constant quality keeps the picture steady and lets the bitrate follow it. Sync falls back to the other mode if the GPU can't do this one."
     },
     {
       "id": "port",

@@ -221,12 +221,12 @@ def test_probe_command_works_with_software():
 def test_resolve_falls_back_to_software_and_caches(monkeypatch):
     calls = []
     monkeypatch.setattr(encoder, "_resolved", {})
-    monkeypatch.setattr(encoder, "probe", lambda enc, ff="ffmpeg": calls.append(enc) or "no GPU")
+    monkeypatch.setattr(encoder, "probe", lambda enc, ff="ffmpeg", **kw: calls.append(enc) or "no GPU")
     assert encoder.cached("nvenc") is None
     assert encoder.resolve("nvenc") == ("software", "no GPU")
     assert encoder.resolve("nvenc") == ("software", "no GPU") and calls == ["nvenc"]
     assert encoder.cached("nvenc") == ("software", "no GPU")
-    monkeypatch.setattr(encoder, "probe", lambda enc, ff="ffmpeg": None)
+    monkeypatch.setattr(encoder, "probe", lambda enc, ff="ffmpeg", **kw: None)
     assert encoder.resolve("qsv") == ("qsv", None)
     assert encoder.resolve("bogus") == ("software", None)
 

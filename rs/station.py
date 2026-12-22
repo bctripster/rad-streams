@@ -62,7 +62,8 @@ class StationRunner:
                                audio_kbps=settings.audio_kbps, output=output, ffmpeg=ffmpeg,
                                smooth=smooth, log_path=log_path,
                                video_encoder=settings.video_encoder,
-                               x264_preset=settings.x264_preset)
+                               x264_preset=settings.x264_preset,
+                               vaapi_rate=settings.vaapi_rate)
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._photos: list[Photo] = []
