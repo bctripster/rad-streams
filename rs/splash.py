@@ -1,18 +1,27 @@
-"""The Rad Streams splash: a vintage cathedral radio glowing in a dark room,
-with the Rad Streams logo beside it. Shown before a city's photos arrive, or
-when a city has none. Drawn with Pillow and numpy, no image files needed."""
+"""The Rad Streams splash: streams of light pouring out of a vintage radio, with
+the Rad Streams logo beside it. Shown before a city's photos arrive, or when a
+city has none.
+
+The background is a bundled picture (assets/splash.jpg). The logo is drawn on
+top in code, so it is sharp at every resolution. If the picture is missing or
+unreadable, a simpler radio is drawn with Pillow and numpy instead."""
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import tempfile
 import threading
 from typing import Optional
 
 import numpy as np
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "fonts")
+log = logging.getLogger("rad_streams.splash")
+
+ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
+FONT_DIR = os.path.join(ASSETS, "fonts")
+ARTWORK = os.path.join(ASSETS, "splash.jpg")
 
 # The plugin icon's gradient, purple to coral.
 LOGO_FROM = (150, 96, 255)
@@ -225,7 +234,6 @@ def _logo(w: int, h: int, s: float) -> Image.Image:
     """The wave mark and the RAD STREAMS wordmark, centred in a w x h RGBA tile."""
     big = _font("Inter-Bold.ttf", int(170 * s))
     small = _font("Inter-SemiBold.ttf", int(58 * s))
-    tag = _font("Inter-Regular.ttf", int(30 * s))
     track = int(20 * s)
 
     mask = Image.new("L", (w, h), 0)
@@ -266,15 +274,10 @@ def _logo(w: int, h: int, s: float) -> Image.Image:
     shadow.putalpha(_blur(mask, 6 * s).point(lambda v: int(v * 0.6)))
     out.alpha_composite(shadow, (int(4 * s), int(6 * s)))
     out.alpha_composite(_gradient_fill(mask, LOGO_FROM, LOGO_TO, box))
-
-    td = ImageDraw.Draw(out)
-    line = "internet radio, live on your TV"
-    lw_ = td.textlength(line, font=tag)
-    td.text((mx - lw_ / 2, sy + int(small.getmetrics()[0] * 1.9)), line, font=tag, fill=(222, 208, 196, 200))
     return out
 
 
-SPLASH_VERSION = 1      # bump when the drawing changes, so cached copies are redrawn
+SPLASH_VERSION = 2      # bump when the drawing changes, so cached copies are redrawn
 
 
 _LOCK = threading.Lock()     # one drawing at a time: at 4K it briefly needs ~850 MB
@@ -318,7 +321,40 @@ def _splash_background(size: tuple[int, int], cache_dir: Optional[str] = None) -
     return img
 
 
+def _paste_logo(img: Image.Image, scale: float, centre: tuple[float, float]) -> None:
+    """Draw the logo onto ``img``, its visible part centred at ``centre`` (fractions of the frame)."""
+    w, h = img.size
+    s = h / 1080.0 * scale
+    # Pillow's arcs have jagged edges, so draw at twice the size and scale down.
+    big = _logo(int(840 * s) * 2, int(860 * s) * 2, s * 2)
+    logo = big.resize((big.width // 2, big.height // 2), Image.LANCZOS)
+    x0, y0, x1, y1 = logo.getchannel("A").getbbox()
+    img.paste(logo, (int(w * centre[0] - (x0 + x1) / 2), int(h * centre[1] - (y0 + y1) / 2)), logo)
+
+
+def _artwork(size: tuple[int, int]) -> Optional[Image.Image]:
+    """The bundled background filling ``size``, or None if it can't be used."""
+    try:
+        with Image.open(ARTWORK) as im:
+            return ImageOps.fit(im.convert("RGB"), size, Image.LANCZOS)
+    except (OSError, ValueError) as exc:
+        log.warning("splash picture unusable (%s); drawing the plain one", exc)
+        return None
+
+
 def draw_splash(size: tuple[int, int]) -> Image.Image:
+    """The bundled picture (or the drawn radio, without it) with the logo on the left."""
+    img = _artwork(size)
+    if img is not None:
+        _paste_logo(img, 1.0, (0.25, 0.32))     # above the streams of light
+        return img
+    img = _drawn_background(size)
+    _paste_logo(img, 1.0, (0.25, 0.42))
+    return img
+
+
+def _drawn_background(size: tuple[int, int]) -> Image.Image:
+    """The fallback: a cathedral radio in a dark room, drawn without image files."""
     w, h = size
     s = h / 1080.0
     rng = np.random.default_rng(1928)        # fixed seed: the same splash every time
@@ -330,7 +366,4 @@ def draw_splash(size: tuple[int, int]) -> Image.Image:
     ry0 = max(0, int(h * 0.855) - rh - int(30 * s))
     # draw in a crop around the radio: much faster than full-frame arrays
     _radio(canvas[ry0:, rx0:rx1], radio_cx - rx0, int(h * 0.855) - ry0, rh, rng)
-    img = Image.fromarray(canvas.clip(0, 255).astype("uint8"))
-    logo = _logo(int(w * 0.44), int(h * 0.80), s)
-    img.paste(logo, (int(w * 0.25 - logo.width / 2), int(h * 0.12)), logo)
-    return img
+    return Image.fromarray(canvas.clip(0, 255).astype("uint8"))

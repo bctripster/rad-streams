@@ -224,6 +224,21 @@ def test_splash_cached_on_disk(tmp_path):
     assert comp.motion.preset in ("top-right", "bottom-right", "middle-right")
 
 
+def test_splash_uses_bundled_picture_and_survives_without_it(monkeypatch, tmp_path):
+    from rs import splash
+    size = (480, 270)
+    assert splash._artwork(size).size == size            # the picture ships with the plugin
+    normal = splash.draw_splash(size)
+    broken = tmp_path / "splash.jpg"
+    broken.write_bytes(b"not a picture")
+    for path in (tmp_path / "missing.jpg", broken):
+        monkeypatch.setattr(splash, "ARTWORK", str(path))
+        assert splash._artwork(size) is None
+        plain = splash.draw_splash(size)
+        assert plain.size == size and plain.mode == "RGB"
+        assert plain.tobytes() != normal.tobytes()
+
+
 def test_panel_labels_weather_place():
     from rs.render import Fonts, build_panel
     fonts = Fonts(1080)
