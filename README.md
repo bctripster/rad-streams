@@ -186,7 +186,7 @@ renderer reconnects with backoff and plays silence meanwhile, and the panel
 says "Reconnecting to stream…". Blank or generic titles ("Unknown", ads, the
 station's own name) show the station name instead. Each station opens on the
 Rad Streams splash for 5 seconds; it stays up until the city's photos have
-downloaded, or for good if there are none. The splash (a vintage radio and the logo) shifts slightly at each change. If weather can't be fetched, the last reading
+downloaded, or for good if there are none. The splash (a vintage radio streaming light, and the logo) shifts slightly at each change. If weather can't be fetched, the last reading
 stays up for three hours and is then hidden.
 
 The server process survives Dispatcharr's web worker restarts. After a
@@ -253,7 +253,7 @@ Dispatcharr's channel models.
 - `rs/nasa.py`: NASA Image Library search, for the space themes
 - `rs/geo.py`, `rs/weather.py`: Open-Meteo
 - `rs/render.py`, `rs/motion.py`: frame drawing, burn-in prevention
-- `rs/splash.py`: the splash screen, drawn in code
+- `rs/splash.py`: the splash screen: `assets/splash.jpg` with the logo drawn on top (or a drawn radio if that file is missing)
 - `rs/cleanup.py`: the daily cache cleanup
 - `rs/themes.py`: theme channels (`Theme: Space`) and their searches
 - `rs/encoder.py`: ffmpeg encoder process, and the GPU encoder test
@@ -265,6 +265,7 @@ Rad Streams is licensed under the GNU Affero General Public License v3.0 or late
 ## Credits
 
 Inter font: SIL Open Font License 1.1 (`assets/fonts/Inter-LICENSE.txt`).
+Splash picture (`assets/splash.jpg`): AI-generated with Nano Banana 3 on Higgsfield.
 Photos: Wikimedia Commons contributors. Only CC0, public domain, CC BY and CC BY-SA images are used, each credited on screen.
 Space photos: [NASA Image and Video Library](https://images.nasa.gov/) (public domain; NASA's own images only, credited on screen).
 Weather and geocoding: [Open-Meteo](https://open-meteo.com/) (CC BY 4.0).
